@@ -1,0 +1,14 @@
+[Unit]
+Description=AirSonos bridge
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# Default AirPlay 2 mode requires ffmpeg on PATH (or ffmpeg_path / --ffmpeg).
+# Pass -p airplay1 to run in AirPlay 1 mode without ffmpeg.
+ExecStart=/var/lib/airsonos/airsonos -l 1000:0 -Z -x /var/lib/airsonos/config.yaml
+Restart=on-failure
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

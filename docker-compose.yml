@@ -1,0 +1,30 @@
+services:
+  airsonos:
+    image: ghcr.io/janthoe/airsonos:latest
+    # Uncomment to build locally instead of pulling the published GHCR image:
+    # build: .
+    container_name: airsonos
+    restart: unless-stopped
+    # Required for LAN L2 access: SSDP (UDP 1900), mDNS (UDP 5353),
+    # Sonos HTTP pull streams, GENA callbacks, and dynamic AirPlay 2 ports.
+    network_mode: host
+    volumes:
+      - ./config:/config
+    # Optional flags: add "-b", "<iface>", "-d", "debug", "-c", "wav", "-l", "1000:500", or "-p", "airplay1"
+    command: ["-Z", "-x", "/config/config.yaml"]
+
+    # Non-host-network alternative (macvlan gives the container its own LAN IP).
+    # Note: remove `network_mode: host` above if enabling `networks` + `macvlan` below.
+    # networks:
+    #   airsonos_lan:
+    #     ipv4_address: 192.168.1.250
+#
+# networks:
+#   airsonos_lan:
+#     driver: macvlan
+#     driver_opts:
+#       parent: eth0 # replace with your Linux LAN interface name
+#     ipam:
+#       config:
+#         - subnet: 192.168.1.0/24
+#           gateway: 192.168.1.1

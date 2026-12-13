@@ -1,0 +1,13 @@
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+
+# Build outputs & local runtime artifacts
+bin/
+build/
+*.log
+*.bak
+*.out
+config.yaml
