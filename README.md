@@ -196,7 +196,7 @@ WantedBy=multi-user.target
 
 ### macOS (Native Binary)
 
-Docker Desktop on macOS runs containers inside a Linux VM where LAN multicast (`--network=host`) cannot reliably reach Sonos players or local AirPlay clients. On macOS, install `ffmpeg` via Homebrew and run the native binary directly:
+Docker Desktop on macOS runs containers inside a Linux VM where LAN multicast (`--network=host`) cannot reliably reach Sonos players or local AirPlay clients. On macOS, install `ffmpeg` via Homebrew and run the native binary directly (download `airsonos-darwin-arm64` from GitHub Releases for Apple Silicon, or [build from source](#building-from-source)):
 
 ```bash
 brew install ffmpeg
@@ -218,6 +218,7 @@ Using the [Makefile](Makefile) (requires Go 1.26+, and `ffmpeg` at runtime for A
 ```bash
 make build         # Build native bin/airsonos
 make build-linux   # Cross-compile Linux arm64 and amd64 binaries
+make build-all     # Build native, Linux (amd64/arm64), and macOS (arm64) binaries
 make docker-build  # Build local Docker image (airsonos:local)
 make test          # Run unit tests with -race
 make check         # Run fmt-check, vet, and test
@@ -226,4 +227,4 @@ make help          # List all targets
 
 ### Releasing
 
-Commits and pull request titles on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). Pushing to `main` triggers Release Please to maintain release PRs and `CHANGELOG.md`, and multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/janthoe/airsonos` only when a release is created.
+Commits and pull request titles on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). Pushing to `main` triggers Release Please to maintain release PRs and `CHANGELOG.md`. When a release is created, multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/janthoe/airsonos` and prebuilt binaries (`airsonos-linux-amd64`, `airsonos-linux-arm64`, `airsonos-darwin-arm64`, plus `checksums.txt`) are attached as GitHub Release assets.

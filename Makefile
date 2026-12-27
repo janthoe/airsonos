@@ -4,7 +4,7 @@ PKG := ./cmd/airsonos
 GO := CGO_ENABLED=0 go
 DOCKER_IMAGE ?= airsonos:local
 
-.PHONY: build build-linux-arm64 build-linux-amd64 build-linux build-all test vet fmt fmt-check tidy check clean docker docker-build help
+.PHONY: build build-linux-arm64 build-linux-amd64 build-linux build-darwin-arm64 build-all test vet fmt fmt-check tidy check clean docker docker-build help
 
 build:
 	@mkdir -p $(BIN_DIR)
@@ -20,7 +20,11 @@ build-linux-amd64:
 
 build-linux: build-linux-arm64 build-linux-amd64
 
-build-all: build build-linux
+build-darwin-arm64:
+	@mkdir -p $(BIN_DIR)
+	CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 go build -o $(BIN_DIR)/airsonos-darwin-arm64 $(PKG)
+
+build-all: build build-linux build-darwin-arm64
 
 test:
 	CGO_ENABLED=1 go test -race -count=1 ./...
@@ -58,7 +62,8 @@ help:
 	@echo "  build-linux-arm64  Cross-compile Linux arm64 binary"
 	@echo "  build-linux-amd64  Cross-compile Linux amd64 binary"
 	@echo "  build-linux        Cross-compile all Linux binaries"
-	@echo "  build-all          Build native and Linux binaries"
+	@echo "  build-darwin-arm64 Cross-compile macOS arm64 binary"
+	@echo "  build-all          Build native, Linux, and macOS arm64 binaries"
 	@echo "  test               Run full Go test suite with race detector"
 	@echo "  vet                Run go vet across all packages"
 	@echo "  fmt                Format Go files with gofmt"
