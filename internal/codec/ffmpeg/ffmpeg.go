@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -73,7 +75,7 @@ func CheckBinary(configuredPath string) (resolvedPath string, err error) {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, resolvedPath, "-hide_banner", "-decoders")
-	cmd.WaitDelay = 250 * time.Millisecond
+	configureProcessGroup(cmd)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
@@ -384,6 +386,23 @@ func (d *AACDecoder) Close() error {
 	return nil
 }
 
+// configureProcessGroup places cmd in its own POSIX process group so context
+// cancellation terminates any child processes holding stdout/stderr pipes open.
+func configureProcessGroup(cmd *exec.Cmd) {
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error {
+		if cmd.Process == nil {
+			return os.ErrProcessDone
+		}
+		err := syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		if errors.Is(err, syscall.ESRCH) {
+			return os.ErrProcessDone
+		}
+		return err
+	}
+	cmd.WaitDelay = 250 * time.Millisecond
+}
+
 // startProcLocked spawns a new ffmpeg subprocess. Caller must hold d.mu and verify !d.closed.
 func (d *AACDecoder) startProcLocked() (*ffmpegProc, error) {
 	ctx, cancel := context.WithCancel(context.Background())
@@ -403,6 +422,7 @@ func (d *AACDecoder) startProcLocked() (*ffmpegProc, error) {
 		"-flush_packets", "1",
 		"pipe:1",
 	)
+	configureProcessGroup(cmd)
 
 	stdin, err := cmd.StdinPipe()
 	if err != nil {

@@ -135,9 +135,9 @@ func (e *EventServer) enqueueCommand(cmd string) error {
 
 func (e *EventServer) enqueue(msg []byte) error {
 	e.mu.Lock()
-	closed := e.closed
+	drop := e.closed || e.activeConn == nil
 	e.mu.Unlock()
-	if closed {
+	if drop {
 		return nil
 	}
 
