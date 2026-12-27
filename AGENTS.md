@@ -82,7 +82,7 @@ airsonos/
 │       ├── soap.go             # UPnP SOAP 1.1 client, XML-escaped BuildDIDL, serialized ActionQueue
 │       ├── topology.go         # ZoneGroupState parser & float64 group volume scaling
 │       └── gena.go             # GENA HTTP callback server, LastChange Master volume parser, SUBSCRIBE/RENEW
-├── assets/                     # Project logo SVGs (logo.svg, logo-dark.svg)
+├── assets/                     # Project logo SVG (logo.svg)
 ├── plans/                      # Implementation plans
 ├── Makefile                    # Pure-Go build, cross-compile, format, vet, and test targets
 ├── Dockerfile                  # Multi-stage Alpine image with static binary, ffmpeg, OCI labels

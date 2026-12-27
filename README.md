@@ -1,9 +1,5 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
-    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg" />
-    <img src="assets/logo.svg" alt="AirSonos" width="160" />
-  </picture>
+  <img src="assets/logo.svg" alt="AirSonos" width="160" />
 </p>
 
 # AirSonos: Send audio to Sonos S2 players using AirPlay
