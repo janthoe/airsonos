@@ -100,9 +100,9 @@ airsonos/
 
 1. **Run all unit and boundary tests with the race detector**:
    ```bash
-   CGO_ENABLED=0 go test -race ./...
+   CGO_ENABLED=1 go test -race ./...
    ```
-   *(Loopback TCP/UDP and live LAN tests require unrestricted local socket access.)*
+   *(The Go race detector requires cgo on Linux; loopback TCP/UDP and live LAN tests require unrestricted local socket access. All production builds remain `CGO_ENABLED=0`.)*
 
 2. **Build pure-Go binaries (`CGO_ENABLED=0`)**:
    ```bash
