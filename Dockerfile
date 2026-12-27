@@ -13,7 +13,7 @@ COPY cmd/ ./cmd/
 COPY internal/ ./internal/
 RUN CGO_ENABLED=0 GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w -X main.version=${VERSION}" -o /out/airsonos ./cmd/airsonos
 
-FROM alpine:3.21
+FROM alpine:3.25
 ARG VERSION=dev
 ARG REVISION=unknown
 ARG CREATED=""
