@@ -19,6 +19,13 @@ func TestRun_InvalidProtocolReturnsError(t *testing.T) {
 	}
 }
 
+func TestRun_InvalidIconReturnsError(t *testing.T) {
+	missingCfg := filepath.Join(t.TempDir(), "missing.yaml")
+	if code := run([]string{"-x", missingCfg, "--icon", "invalid"}); code != 1 {
+		t.Fatalf("run with invalid icon exited %d, want 1", code)
+	}
+}
+
 func TestRun_HelpReturnsZero(t *testing.T) {
 	if code := run([]string{"-h"}); code != 0 {
 		t.Fatalf("run -h exited %d, want 0", code)

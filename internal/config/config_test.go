@@ -15,7 +15,7 @@ func TestLoadBoundaries(t *testing.T) {
 		if found {
 			t.Fatalf("expected found=false for missing file")
 		}
-		if cfg.Common.Codec != "flac" || cfg.Common.Protocol != ProtocolAirPlay2 || cfg.Common.Latency != "1000:0" || cfg.Common.MaxVolume != 100 || !cfg.Common.Enabled {
+		if cfg.Common.Codec != "flac" || cfg.Common.Protocol != ProtocolAirPlay2 || cfg.Common.Icon != IconSpeaker || cfg.Common.Latency != "1000:0" || cfg.Common.MaxVolume != 100 || !cfg.Common.Enabled {
 			t.Fatalf("unexpected defaults: %+v", cfg.Common)
 		}
 	})
@@ -72,6 +72,24 @@ func TestLoadBoundaries(t *testing.T) {
 		}
 		if _, _, err := Load(p2); err == nil {
 			t.Fatalf("expected error on invalid device protocol")
+		}
+	})
+
+	t.Run("invalid icon returns error", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "badicon.yaml")
+		if err := os.WriteFile(p, []byte("common:\n  icon: tv\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(p); err == nil {
+			t.Fatalf("expected error on invalid common.icon")
+		}
+
+		p2 := filepath.Join(t.TempDir(), "baddevicon.yaml")
+		if err := os.WriteFile(p2, []byte("devices:\n  - udn: uuid:1\n    icon: bogus\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(p2); err == nil {
+			t.Fatalf("expected error on invalid device icon")
 		}
 	})
 }
@@ -151,11 +169,13 @@ func TestEffectiveForAndPrecedence(t *testing.T) {
 	negVol := -10
 	wavCodec := "wav"
 	ap1 := "AIRPLAY1"
+	homepod := "HOMEPOD"
 	cfg.UpsertDevice(DeviceConfig{
 		UDN:       "uuid:RINCON_1",
 		Name:      "One SL",
 		Enabled:   &disabled,
 		Protocol:  &ap1,
+		Icon:      &homepod,
 		MaxVolume: &negVol,
 		Codec:     &wavCodec,
 	})
@@ -170,6 +190,9 @@ func TestEffectiveForAndPrecedence(t *testing.T) {
 	if eff.Protocol != ProtocolAirPlay1 {
 		t.Errorf("expected normalized protocol=airplay1, got %q", eff.Protocol)
 	}
+	if eff.Icon != IconHomePod {
+		t.Errorf("expected normalized icon=homepod, got %q", eff.Icon)
+	}
 	if eff.MaxVolume != 0 {
 		t.Errorf("expected clamped max_volume=0, got %d", eff.MaxVolume)
 	}
@@ -178,7 +201,7 @@ func TestEffectiveForAndPrecedence(t *testing.T) {
 	}
 
 	effOther, devOther := cfg.EffectiveFor("uuid:RINCON_UNKNOWN")
-	if devOther != nil || !effOther.Enabled || effOther.Protocol != ProtocolAirPlay2 || effOther.MaxVolume != 100 {
+	if devOther != nil || !effOther.Enabled || effOther.Protocol != ProtocolAirPlay2 || effOther.Icon != IconSpeaker || effOther.MaxVolume != 100 {
 		t.Fatalf("unexpected fallback effective config: %+v dev=%v", effOther, devOther)
 	}
 }
@@ -262,14 +285,17 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	cfg.Ports = "5000:64"
 	cfg.FFmpegPath = "/opt/homebrew/bin/ffmpeg"
 	cfg.Common.Protocol = ProtocolAirPlay2
+	cfg.Common.Icon = IconAirPlay
 	disabled := false
 	ap1 := ProtocolAirPlay1
+	homepod := IconHomePod
 	cfg.UpsertDevice(DeviceConfig{
 		UDN:      "uuid:RINCON_5CAAFD53117001400",
 		Name:     "Office+",
 		MAC:      "bb:bb:fd:53:11:70",
 		Enabled:  &disabled,
 		Protocol: &ap1,
+		Icon:     &homepod,
 	})
 	if err := cfg.Save(p); err != nil {
 		t.Fatal(err)
@@ -279,11 +305,11 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("Load failed: found=%v err=%v", found, err)
 	}
-	if loaded.Binding != "en0" || loaded.Ports != "5000:64" || loaded.FFmpegPath != "/opt/homebrew/bin/ffmpeg" || loaded.Common.Protocol != ProtocolAirPlay2 || len(loaded.Devices) != 1 {
+	if loaded.Binding != "en0" || loaded.Ports != "5000:64" || loaded.FFmpegPath != "/opt/homebrew/bin/ffmpeg" || loaded.Common.Protocol != ProtocolAirPlay2 || loaded.Common.Icon != IconAirPlay || len(loaded.Devices) != 1 {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
 	}
 	eff, _ := loaded.EffectiveFor("uuid:RINCON_5CAAFD53117001400")
-	if eff.Enabled || eff.Protocol != ProtocolAirPlay1 {
-		t.Fatalf("expected persisted enabled=false and protocol=airplay1, got %+v", eff)
+	if eff.Enabled || eff.Protocol != ProtocolAirPlay1 || eff.Icon != IconHomePod {
+		t.Fatalf("expected persisted enabled=false, protocol=airplay1, icon=homepod, got %+v", eff)
 	}
 }

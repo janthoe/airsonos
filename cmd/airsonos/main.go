@@ -35,6 +35,7 @@ func run(args []string) int {
 		bindFlag       = fs.String("b", "", "network interface or IPv4 address (optional :port)")
 		portsFlag      = fs.String("a", "", "inbound port and range <port>[:<count>] for RTP and HTTP")
 		protocolFlag   = fs.String("p", "", "airplay protocol: airplay2 | airplay1 (default airplay2)")
+		iconFlag       = fs.String("icon", "", "AirPlay 2 picker icon: speaker | homepod | airplay (default speaker)")
 		ffmpegFlag     = fs.String("ffmpeg", "", "path to ffmpeg binary (default: ffmpeg on PATH)")
 		codecFlag      = fs.String("c", "", "audio codec: flac | wav")
 		streamTypeFlag = fs.String("S", "", "how Sonos presents the stream: broadcast | track")
@@ -63,6 +64,10 @@ func run(args []string) int {
 			normalized = append(normalized, "-ffmpeg")
 		case strings.HasPrefix(a, "--ffmpeg="):
 			normalized = append(normalized, "-ffmpeg="+strings.TrimPrefix(a, "--ffmpeg="))
+		case a == "--icon":
+			normalized = append(normalized, "-icon")
+		case strings.HasPrefix(a, "--icon="):
+			normalized = append(normalized, "-icon="+strings.TrimPrefix(a, "--icon="))
 		default:
 			normalized = append(normalized, a)
 		}
@@ -91,6 +96,9 @@ func run(args []string) int {
 	}
 	if *protocolFlag != "" {
 		cfg.Common.Protocol = *protocolFlag
+	}
+	if *iconFlag != "" {
+		cfg.Common.Icon = *iconFlag
 	}
 	if *ffmpegFlag != "" {
 		cfg.FFmpegPath = *ffmpegFlag
@@ -165,6 +173,15 @@ func run(args []string) int {
 		proto = config.ProtocolAirPlay2
 	}
 	cfg.Common.Protocol = proto
+	icon, err := config.NormalizeIcon(cfg.Common.Icon)
+	if err != nil {
+		logger.Error("invalid icon", "value", cfg.Common.Icon, "err", err)
+		return 1
+	}
+	if icon == "" {
+		icon = config.IconSpeaker
+	}
+	cfg.Common.Icon = icon
 
 	if *discoverPath == "" {
 		if cfg.UsesAirPlay2() {

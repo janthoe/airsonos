@@ -76,6 +76,7 @@ ffmpeg_path: ""          # optional path to ffmpeg (defaults to "ffmpeg" on PATH
 common:
   enabled: true
   protocol: airplay2     # airplay2 (single-room pacing; no AirPlay 2 multi-room grouping) | airplay1
+  icon: speaker          # speaker | homepod | airplay (AirPlay 2 picker icon)
   codec: flac
   latency: "1000:0"      # increase second value (e.g. "1000:500" or "1000:2000") if experiencing underruns
   drift: false
@@ -89,12 +90,14 @@ devices:
     mac: bb:bb:0d:d9:13:3a
     enabled: true
     # protocol: airplay1 # optional per-device override
+    # icon: homepod      # optional per-device override (speaker | homepod | airplay)
 ```
 
 ### CLI Flags
 
 Pass flags via `command:` in [docker-compose.yml](docker-compose.yml) or on the command line (run with `-h` for defaults):
 - `-p <airplay2|airplay1>` — AirPlay protocol (`airplay2` default, `airplay1` fallback)
+- `--icon <speaker|homepod|airplay>` — AirPlay 2 picker icon (`speaker` default, `homepod`, or `airplay`)
 - `--ffmpeg <path>` — path to `ffmpeg` binary (default: `ffmpeg` on `PATH`)
 - `-b <ip|iface>` — network interface name or IPv4 address to bind
 - `-a <port>[:<count>]` — inbound port base and count (default range 128) for RTSP/RTP/event/buffered ports

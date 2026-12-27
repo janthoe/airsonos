@@ -133,15 +133,18 @@ func TestAirPlay2FeaturesAndFormatting(t *testing.T) {
 	if DefaultAirPlay2Features&FeatureFairPlayAuth4 == 0 {
 		t.Fatalf("expected FeatureFairPlayAuth4 (bit 14) to be ON")
 	}
+	if DefaultAirPlay2Features&FeatureAudioAES128MFiSAPv1 == 0 {
+		t.Fatalf("expected FeatureAudioAES128MFiSAPv1 (bit 26) to be ON")
+	}
 	if DefaultAirPlay2Features&FeatureAuthRSA != 0 {
 		t.Fatalf("expected FeatureAuthRSA (bit 23) to be OFF")
 	}
-	const wantMask uint64 = 0x0001C340405E4A00
+	const wantMask uint64 = 0x0001C340445E4A00
 	if DefaultAirPlay2Features != wantMask {
 		t.Fatalf("DefaultAirPlay2Features = 0x%016X, want 0x%016X", DefaultAirPlay2Features, wantMask)
 	}
-	if got := FormatFeatures(DefaultAirPlay2Features); got != "0x405E4A00,0x1C340" {
-		t.Fatalf("FormatFeatures(DefaultAirPlay2Features) = %q, want %q", got, "0x405E4A00,0x1C340")
+	if got := FormatFeatures(DefaultAirPlay2Features); got != "0x445E4A00,0x1C340" {
+		t.Fatalf("FormatFeatures(DefaultAirPlay2Features) = %q, want %q", got, "0x445E4A00,0x1C340")
 	}
 	if got := FormatFeatures(0); got != "0x0,0x0" {
 		t.Fatalf("FormatFeatures(0) = %q, want 0x0,0x0", got)
@@ -206,7 +209,7 @@ func TestAirPlay2TXTAndRAOPTXT(t *testing.T) {
 	wantAP := map[string]string{
 		"acl":       "0",
 		"deviceid":  "bb:bb:fd:53:11:70",
-		"features":  "0x405E4A00,0x1C340",
+		"features":  "0x445E4A00,0x1C340",
 		"fex":       FormatFeaturesEx(DefaultAirPlay2Features),
 		"flags":     "0x0",
 		"gcgl":      "0",
@@ -236,7 +239,7 @@ func TestAirPlay2TXTAndRAOPTXT(t *testing.T) {
 		"cn": "0,1",
 		"da": "true",
 		"et": "0,1",
-		"ft": "0x405E4A00,0x1C340",
+		"ft": "0x445E4A00,0x1C340",
 		"md": "0,1,2",
 		"pk": pubHex,
 		"sf": "0x0",
@@ -527,5 +530,34 @@ func TestFormatAirPlayHost(t *testing.T) {
 	mac := [6]byte{0xbb, 0xbb, 0xfd, 0x53, 0x11, 0x70}
 	if got, want := FormatAirPlayHost(mac), "airsonos-bbbbfd531170"; got != want {
 		t.Fatalf("FormatAirPlayHost() = %q, want %q", got, want)
+	}
+}
+
+func TestAirPlay2IdentityForIcon(t *testing.T) {
+	nonBit26 := DefaultAirPlay2Features &^ FeatureAudioAES128MFiSAPv1
+	tests := []struct {
+		name      string
+		icon      string
+		baseModel string
+		wantFeat  uint64
+		wantModel string
+	}{
+		{"empty defaults to speaker", "", "Sonos Play:3", DefaultAirPlay2Features, "Sonos Play:3"},
+		{"speaker keeps bit 26 and model", "speaker", "One SL", DefaultAirPlay2Features, "One SL"},
+		{"speaker mixed case and whitespace", "  Speaker ", "", DefaultAirPlay2Features, DefaultAirPlay2Model},
+		{"homepod clears bit 26 and overrides model", "homepod", "Sonos Play:3", nonBit26, HomePodAirPlay2Model},
+		{"homepod mixed case and whitespace", " HomePod ", "", nonBit26, HomePodAirPlay2Model},
+		{"airplay clears bit 26 and keeps model", "airplay", "Sonos Play:3", nonBit26, "Sonos Play:3"},
+		{"airplay empty base model", "AIRPLAY", "", nonBit26, DefaultAirPlay2Model},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gotFeat, gotModel := AirPlay2IdentityForIcon(tc.icon, tc.baseModel)
+			if gotFeat != tc.wantFeat || gotModel != tc.wantModel {
+				t.Fatalf("AirPlay2IdentityForIcon(%q, %q) = (0x%X, %q), want (0x%X, %q)",
+					tc.icon, tc.baseModel, gotFeat, gotModel, tc.wantFeat, tc.wantModel)
+			}
+		})
 	}
 }

@@ -21,6 +21,10 @@ const (
 
 	ProtocolAirPlay1 = "airplay1"
 	ProtocolAirPlay2 = "airplay2"
+
+	IconSpeaker = "speaker"
+	IconHomePod = "homepod"
+	IconAirPlay = "airplay"
 )
 
 // Config holds top-level airsonos configuration loaded from YAML.
@@ -39,6 +43,7 @@ type Config struct {
 type CommonConfig struct {
 	Enabled    bool   `yaml:"enabled"`
 	Protocol   string `yaml:"protocol"`
+	Icon       string `yaml:"icon"`
 	Codec      string `yaml:"codec"`
 	Latency    string `yaml:"latency"`
 	Drift      bool   `yaml:"drift"`
@@ -55,6 +60,7 @@ type DeviceConfig struct {
 	MAC        string  `yaml:"mac,omitempty"`
 	Enabled    *bool   `yaml:"enabled,omitempty"`
 	Protocol   *string `yaml:"protocol,omitempty"`
+	Icon       *string `yaml:"icon,omitempty"`
 	Codec      *string `yaml:"codec,omitempty"`
 	Latency    *string `yaml:"latency,omitempty"`
 	Drift      *bool   `yaml:"drift,omitempty"`
@@ -73,6 +79,7 @@ func Default() *Config {
 		Common: CommonConfig{
 			Enabled:    true,
 			Protocol:   ProtocolAirPlay2,
+			Icon:       IconSpeaker,
 			Codec:      "flac",
 			Latency:    "1000:0",
 			Drift:      false,
@@ -122,6 +129,14 @@ func Load(path string) (*Config, bool, error) {
 		proto = ProtocolAirPlay2
 	}
 	cfg.Common.Protocol = proto
+	icon, err := NormalizeIcon(cfg.Common.Icon)
+	if err != nil {
+		return nil, true, fmt.Errorf("parse config %s: %w", path, err)
+	}
+	if icon == "" {
+		icon = IconSpeaker
+	}
+	cfg.Common.Icon = icon
 	for i := range cfg.Devices {
 		if cfg.Devices[i].Protocol != nil {
 			dp, err := NormalizeProtocol(*cfg.Devices[i].Protocol)
@@ -130,6 +145,15 @@ func Load(path string) (*Config, bool, error) {
 			}
 			if dp != "" {
 				cfg.Devices[i].Protocol = &dp
+			}
+		}
+		if cfg.Devices[i].Icon != nil {
+			di, err := NormalizeIcon(*cfg.Devices[i].Icon)
+			if err != nil {
+				return nil, true, fmt.Errorf("parse config %s device %q: %w", path, cfg.Devices[i].UDN, err)
+			}
+			if di != "" {
+				cfg.Devices[i].Icon = &di
 			}
 		}
 	}
@@ -204,6 +228,9 @@ func (c *Config) EffectiveFor(udn string) (CommonConfig, *DeviceConfig) {
 		if dev.Protocol != nil && strings.TrimSpace(*dev.Protocol) != "" {
 			eff.Protocol = *dev.Protocol
 		}
+		if dev.Icon != nil && strings.TrimSpace(*dev.Icon) != "" {
+			eff.Icon = *dev.Icon
+		}
 		if dev.Codec != nil {
 			eff.Codec = *dev.Codec
 		}
@@ -231,6 +258,11 @@ func (c *Config) EffectiveFor(udn string) (CommonConfig, *DeviceConfig) {
 		eff.Protocol = norm
 	} else if eff.Protocol == "" {
 		eff.Protocol = ProtocolAirPlay2
+	}
+	if norm, err := NormalizeIcon(eff.Icon); err == nil && norm != "" {
+		eff.Icon = norm
+	} else if eff.Icon == "" {
+		eff.Icon = IconSpeaker
 	}
 	return eff, dev
 }
@@ -266,6 +298,18 @@ func NormalizeProtocol(s string) (string, error) {
 		return p, nil
 	default:
 		return "", fmt.Errorf("unsupported protocol %q (supported: %s, %s)", s, ProtocolAirPlay1, ProtocolAirPlay2)
+	}
+}
+
+// NormalizeIcon trims, lowercases, and validates an AirPlay 2 picker icon selector.
+// Empty string returns ("", nil); valid values are "speaker", "homepod", and "airplay".
+func NormalizeIcon(s string) (string, error) {
+	i := strings.ToLower(strings.TrimSpace(s))
+	switch i {
+	case "", IconSpeaker, IconHomePod, IconAirPlay:
+		return i, nil
+	default:
+		return "", fmt.Errorf("unsupported icon %q (supported: %s, %s, %s)", s, IconSpeaker, IconHomePod, IconAirPlay)
 	}
 }
 

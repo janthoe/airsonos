@@ -236,15 +236,16 @@ type connState struct {
 // Server listens for concurrent AirPlay 2 RTSP/HTTP connections, handles HAP transient
 // pairing and encrypted upgrades, and drives audio/timing/event sessions.
 type Server struct {
-	cfg        ServerConfig
-	ln         net.Listener
-	port       uint16
-	pairing    hap.PairingProvider
-	mdnsCfg    mdns.AirPlay2Config
-	infoPlist  []byte
-	emptyPlist []byte
-	serverHdr  string
-	logger     *slog.Logger
+	cfg             ServerConfig
+	ln              net.Listener
+	port            uint16
+	pairing         hap.PairingProvider
+	mdnsCfg         mdns.AirPlay2Config
+	infoPlist       []byte
+	authedInfoPlist []byte
+	emptyPlist      []byte
+	serverHdr       string
+	logger          *slog.Logger
 
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
@@ -306,20 +307,45 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 		SourceVers:   cfg.SourceVers,
 	}
 
+	// Clear Bit 26 (MFi SAPv1) in /info so clients fall back to FairPlay /fp-setup
+	// instead of MFi /auth-setup while mDNS keeps Bit 26 for the speaker picker icon.
+	infoFeatures := cfg.Features &^ mdns.FeatureAudioAES128MFiSAPv1
+	infoMDNSCfg := mdnsCfg
+	infoMDNSCfg.Features = infoFeatures
+
 	infoBytes, err := BuildInfoPlist(InfoConfig{
 		DeviceID:            deviceID,
-		Features:            cfg.Features,
+		Features:            infoFeatures,
 		Model:               cfg.Model,
 		Name:                cfg.Name,
 		PI:                  devUUID,
 		PK:                  bytes.Clone(pubKey),
-		TxtAirPlay:          mdns.EncodeTXTRecord(mdns.AirPlay2TXT(mdnsCfg)),
+		TxtAirPlay:          mdns.EncodeTXTRecord(mdns.AirPlay2TXT(infoMDNSCfg)),
 		SourceVersion:       cfg.SourceVers,
 		StatusFlags:         uint64(cfg.Flags),
 		OutputLatencyMicros: outputLatencyMicrosFromSpec(cfg.Latencies),
 	})
 	if err != nil {
 		return nil, fmt.Errorf("airplay2: build /info plist: %w", err)
+	}
+
+	authedInfoBytes := infoBytes
+	if infoFeatures != cfg.Features {
+		authedInfoBytes, err = BuildInfoPlist(InfoConfig{
+			DeviceID:            deviceID,
+			Features:            cfg.Features,
+			Model:               cfg.Model,
+			Name:                cfg.Name,
+			PI:                  devUUID,
+			PK:                  bytes.Clone(pubKey),
+			TxtAirPlay:          mdns.EncodeTXTRecord(mdns.AirPlay2TXT(mdnsCfg)),
+			SourceVersion:       cfg.SourceVers,
+			StatusFlags:         uint64(cfg.Flags),
+			OutputLatencyMicros: outputLatencyMicrosFromSpec(cfg.Latencies),
+		})
+		if err != nil {
+			return nil, fmt.Errorf("airplay2: build authed /info plist: %w", err)
+		}
 	}
 
 	ln, port, err := listenInRange(cfg.Host, cfg.PortBase, cfg.PortRange)
@@ -329,18 +355,19 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Server{
-		cfg:        cfg,
-		ln:         ln,
-		port:       port,
-		pairing:    pairing,
-		mdnsCfg:    mdnsCfg,
-		infoPlist:  infoBytes,
-		emptyPlist: EmptyPlist(),
-		serverHdr:  "AirTunes/" + cfg.SourceVers,
-		logger:     cfg.Logger,
-		cancel:     cancel,
-		conns:      make(map[net.Conn]struct{}),
-		currentVol: 1.0,
+		cfg:             cfg,
+		ln:              ln,
+		port:            port,
+		pairing:         pairing,
+		mdnsCfg:         mdnsCfg,
+		infoPlist:       infoBytes,
+		authedInfoPlist: authedInfoBytes,
+		emptyPlist:      EmptyPlist(),
+		serverHdr:       "AirTunes/" + cfg.SourceVers,
+		logger:          cfg.Logger,
+		cancel:          cancel,
+		conns:           make(map[net.Conn]struct{}),
+		currentVol:      1.0,
 	}
 
 	s.wg.Add(1)
@@ -544,7 +571,11 @@ func (s *Server) handleRequest(st *connState, req *rtspRequest) bool {
 	case req.Method == "GET" && path == "/info":
 		hdrs := [][2]string{{"Content-Type", "application/x-apple-binary-plist"}}
 		hdrs = s.maybeAppendAppleResponse(st, req, hdrs)
-		return writeResp(200, "OK", hdrs, s.infoPlist)
+		body := s.infoPlist
+		if st.encrypted && len(s.authedInfoPlist) > 0 {
+			body = s.authedInfoPlist
+		}
+		return writeResp(200, "OK", hdrs, body)
 
 	case req.Method == "GET" && path == "/stream.xml":
 		return writeResp(200, "OK", nil, nil)

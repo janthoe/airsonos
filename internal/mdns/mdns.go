@@ -20,20 +20,24 @@ const (
 	DACPServiceType           = "_dacp._tcp"
 	MaxInstanceLen            = 63
 	DefaultAirPlay2Model      = "airsonos"
+	HomePodAirPlay2Model      = "AudioAccessory5,1"
 	DefaultAirPlay2SourceVers = "366.0"
 )
 
 // AirPlay 2 feature bitmask constants (validated against macOS AirPlay/950.7.1).
 const (
-	FeatureAudio                             uint64 = 1 << 9
-	FeatureAudioRedundant                    uint64 = 1 << 11
-	FeatureFairPlayAuth4                     uint64 = 1 << 14
-	FeatureAudioMetaDataText                 uint64 = 1 << 17
-	FeatureAudioFormatPCM                    uint64 = 1 << 18
-	FeatureAudioFormatALAC                   uint64 = 1 << 19
-	FeatureAudioFormatAAC                    uint64 = 1 << 20
-	FeatureAudioFormatAACELD                 uint64 = 1 << 22
-	FeatureAuthRSA                           uint64 = 1 << 23
+	FeatureAudio             uint64 = 1 << 9
+	FeatureAudioRedundant    uint64 = 1 << 11
+	FeatureFairPlayAuth4     uint64 = 1 << 14
+	FeatureAudioMetaDataText uint64 = 1 << 17
+	FeatureAudioFormatPCM    uint64 = 1 << 18
+	FeatureAudioFormatALAC   uint64 = 1 << 19
+	FeatureAudioFormatAAC    uint64 = 1 << 20
+	FeatureAudioFormatAACELD uint64 = 1 << 22
+	FeatureAuthRSA           uint64 = 1 << 23
+	// FeatureAudioAES128MFiSAPv1 marks a third-party speaker for AirPlay 2 picker
+	// classification (renders the Hi-Fi speaker icon instead of generic AirPlay).
+	FeatureAudioAES128MFiSAPv1               uint64 = 1 << 26
 	FeatureUnifiedAdvertisingInfo            uint64 = 1 << 30
 	FeatureCoreUtilsPairingAndEncryption     uint64 = 1 << 38
 	FeatureBufferedAudio                     uint64 = 1 << 40
@@ -46,7 +50,7 @@ const (
 	// DefaultAirPlay2Features enables buffered AirPlay 2 audio with Bit 41 (PTP)
 	// advertised so macOS/iOS enables AirPlay 2 WHA (shk key delivery), while
 	// single-room playback paces locally without nqptp / UDP 319/320.
-	// Bit 40 ON, bit 41 ON, bit 14 ON, bit 47 ON; bit 43/SystemPairing and bit 23/RSA OFF.
+	// Bit 40 ON, bit 41 ON, bit 14 ON, bit 26 ON, bit 47 ON; bit 43/SystemPairing and bit 23/RSA OFF.
 	DefaultAirPlay2Features uint64 = FeatureAudio |
 		FeatureAudioRedundant |
 		FeatureFairPlayAuth4 |
@@ -55,6 +59,7 @@ const (
 		FeatureAudioFormatALAC |
 		FeatureAudioFormatAAC |
 		FeatureAudioFormatAACELD |
+		FeatureAudioAES128MFiSAPv1 |
 		FeatureUnifiedAdvertisingInfo |
 		FeatureCoreUtilsPairingAndEncryption |
 		FeatureBufferedAudio |
@@ -74,6 +79,24 @@ func FormatFeaturesEx(ft uint64) string {
 	var b [8]byte
 	binary.LittleEndian.PutUint64(b[:], ft)
 	return base64.RawStdEncoding.EncodeToString(b[:])
+}
+
+// AirPlay2IdentityForIcon maps an AirPlay 2 picker icon preference ("speaker",
+// "homepod", or "airplay") and base hardware model to the advertised feature
+// bitmask and model string.
+func AirPlay2IdentityForIcon(icon, baseModel string) (features uint64, model string) {
+	model = baseModel
+	if model == "" {
+		model = DefaultAirPlay2Model
+	}
+	switch strings.ToLower(strings.TrimSpace(icon)) {
+	case "homepod":
+		return DefaultAirPlay2Features &^ FeatureAudioAES128MFiSAPv1, HomePodAirPlay2Model
+	case "airplay":
+		return DefaultAirPlay2Features &^ FeatureAudioAES128MFiSAPv1, model
+	default:
+		return DefaultAirPlay2Features, model
+	}
 }
 
 // EncodeTXTRecord serializes a DNS-SD TXT map into length-prefixed wire pstrings sorted by key.

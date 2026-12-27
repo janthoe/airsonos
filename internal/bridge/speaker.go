@@ -29,11 +29,13 @@ type airplay2SpeakerHandle struct {
 
 func (f *liveSpeakerFactory) StartSpeaker(hostIP net.IP, portBase, portRange uint16, devCfg config.CommonConfig, mac [6]byte, name, model string, onEvent func(raop.Event)) (SpeakerHandle, error) {
 	if strings.EqualFold(devCfg.Protocol, config.ProtocolAirPlay2) {
+		features, apModel := mdns.AirPlay2IdentityForIcon(devCfg.Icon, model)
 		srv, err := airplay2.NewServer(airplay2.ServerConfig{
 			Host:                hostIP,
 			MAC:                 mac,
 			Name:                name,
-			Model:               model,
+			Model:               apModel,
+			Features:            features,
 			Codec:               devCfg.Codec,
 			Drift:               devCfg.Drift,
 			Flush:               devCfg.Flush,

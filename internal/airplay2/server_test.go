@@ -440,8 +440,14 @@ func TestServer_FullTransientHandshakeAndSetup(t *testing.T) {
 	if err := UnmarshalBinaryPlist(infoResp.Body, &infoOut); err != nil || infoOut["name"] != "Office+" {
 		t.Fatalf("invalid /info plist: err=%v out=%v", err, infoOut)
 	}
+	if srv.MDNSConfig().Features&mdns.FeatureAudioAES128MFiSAPv1 == 0 {
+		t.Fatalf("expected mDNS features to keep Bit 26 (speaker icon) ON, got 0x%X", srv.MDNSConfig().Features)
+	}
 	if txtOut, _ := infoOut["txtAirPlay"].([]byte); len(txtOut) == 0 {
 		t.Fatalf("expected non-empty txtAirPlay in /info response")
+	}
+	if preFeat, ok := infoOut["features"].(uint64); !ok || preFeat&mdns.FeatureAudioAES128MFiSAPv1 != 0 {
+		t.Fatalf("expected pre-auth /info to clear Bit 26, got %v (ok=%v)", infoOut["features"], ok)
 	}
 
 	// 2. Unpaired POST /pair-verify probes (X-Apple-HKP: 6 and 3) -> 200 + M2 Error=Authentication.
@@ -476,6 +482,21 @@ func TestServer_FullTransientHandshakeAndSetup(t *testing.T) {
 	// 3. Transient POST /pair-setup M1-M4 + transparent ChaCha20-Poly1305 upgrade.
 	encConn, encBR := doTransientPair(t, clientConn)
 	defer encConn.Close()
+
+	// 3b. Encrypted post-auth GET /info restores Bit 26 so macOS keeps the speaker icon.
+	authedInfoResp := sendTestReq(t, encConn, encBR, "GET", "/info", "RTSP/1.0", [][2]string{
+		{"CSeq", "4"},
+	}, nil)
+	if authedInfoResp.StatusCode != 200 {
+		t.Fatalf("encrypted GET /info failed: %+v", authedInfoResp)
+	}
+	var authedOut map[string]any
+	if err := UnmarshalBinaryPlist(authedInfoResp.Body, &authedOut); err != nil {
+		t.Fatalf("invalid encrypted /info plist: %v", err)
+	}
+	if postFeat, ok := authedOut["features"].(uint64); !ok || postFeat&mdns.FeatureAudioAES128MFiSAPv1 == 0 {
+		t.Fatalf("expected post-auth /info to restore Bit 26, got %v (ok=%v)", authedOut["features"], ok)
+	}
 
 	// 4. Encrypted SETUP Phase 1: PTP accepted with eventPort, timingPort=0, and timingPeerInfo (no NTP socket);
 	// NTP SETUP right after preempts session and returns eventPort + timingPort.
