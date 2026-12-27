@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.4](https://github.com/janthoe/airsonos/compare/v0.1.3...v0.1.4) (2026-12-27)
+
+
+### Documentation
+
+* add motivation section to README ([702b986](https://github.com/janthoe/airsonos/commit/702b9868e211ff07692c5ee607fb64a7b9be4dc7))
+
 ## [0.1.3](https://github.com/janthoe/airsonos/compare/v0.1.2...v0.1.3) (2026-12-27)
 
 
