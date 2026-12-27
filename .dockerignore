@@ -5,6 +5,7 @@
 bin/
 build/
 plans/
+assets/
 *.log
 *.bak
 *.out

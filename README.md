@@ -1,3 +1,11 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.svg" />
+    <source media="(prefers-color-scheme: light)" srcset="assets/logo.svg" />
+    <img src="assets/logo.svg" alt="AirSonos" width="160" />
+  </picture>
+</p>
+
 # AirSonos: Send audio to Sonos S2 players using AirPlay
 
 `airsonos` adds **AirPlay 2 (default)** and **AirPlay 1 (RAOP)** receiver support to **Sonos S2** players, making them appear as AirPlay speakers to iPhone, iPad, and macOS clients.
