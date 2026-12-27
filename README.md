@@ -8,7 +8,11 @@
 
 Built in **pure Go (`CGO_ENABLED=0`)** as a minimal multi-arch Alpine Docker image (`linux/amd64`, `linux/arm64`) with `ffmpeg` bundled for AirPlay 2 AAC-LC buffered decoding. Native Linux and macOS binaries are also supported.
 
-*Inspired by [AirConnect](https://github.com/philippe44/AirConnect).*
+## Motivation
+
+I have several **Sonos S2** speakers that still sound great but lack native AirPlay support. I tried [AirConnect](https://github.com/philippe44/AirConnect), which worked as a proof of concept, but ran into noticeable playback delays and AirPlay 1 limitations that broke compatibility with several of my apps.
+
+Using AirConnect as a blueprint, I built **AirSonos** to add **AirPlay 2** support (with AirPlay 1 kept as a fallback) and reduce startup delay. I chose **Go** because its standard library already provides much of the networking, HTTP, XML, concurrency, and cryptography foundation needed—making the codebase much simpler to write and maintain than pure C.
 
 ## Features
 - **AirPlay 2 default (`protocol: airplay2`)** with per-device or global fallback to AirPlay 1 (`protocol: airplay1` / `-p airplay1`).
