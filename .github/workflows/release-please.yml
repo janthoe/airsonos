@@ -4,6 +4,19 @@ on:
   push:
     branches:
       - main
+  schedule:
+    # Monthly auto-release check on the 1st of each month at 09:00 UTC.
+    - cron: "0 9 1 * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Bypass the 'no release since last scheduled run' check"
+        type: boolean
+        default: false
+
+concurrency:
+  group: release-please
+  cancel-in-progress: false
 
 jobs:
   release-please:
@@ -11,13 +24,62 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      actions: read
     outputs:
       release_created: ${{ steps.release.outputs.release_created }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       version: ${{ steps.release.outputs.version }}
     steps:
+      - name: Checkout repository
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Check whether scheduled release should run
+        id: gate
+        if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          FORCE: ${{ inputs.force || false }}
+          GITHUB_API_URL: ${{ github.api_url }}
+        run: CGO_ENABLED=0 go run ./scripts/release-gate
+
+      - name: Prepare Release Please PR
+        id: prepare
+        if: steps.gate.outputs.should_release == 'true'
+        uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+
+      - name: Merge open Release Please PR
+        id: merge
+        if: steps.gate.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+        run: |
+          PR_NUM="$(gh pr list --repo "$REPO" --label "autorelease: pending" --base main --state open --json number --jq '.[0].number // empty')"
+          if [ -z "$PR_NUM" ]; then
+            echo "No open Release Please PR (no releasable changes since last release)"
+            echo "merged=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "Squash-merging Release Please PR #${PR_NUM}"
+          gh pr merge --repo "$REPO" "$PR_NUM" --squash
+          sleep 5
+          echo "merged=true" >> "$GITHUB_OUTPUT"
+
       - name: Run Release Please
         id: release
+        if: github.event_name == 'push' || steps.merge.outputs.merged == 'true'
         uses: googleapis/release-please-action@27f1e904f8f8f51ba798e71484ab92895a74d0dc # v5.0.4
         with:
           config-file: release-please-config.json

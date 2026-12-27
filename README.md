@@ -227,7 +227,7 @@ make help          # List all targets
 
 ### Releasing
 
-Commits and pull request titles on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). Pushing to `main` triggers Release Please to maintain release PRs and `CHANGELOG.md`. When a release is created, multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/janthoe/airsonos` and prebuilt binaries (`airsonos-linux-amd64`, `airsonos-linux-arm64`, `airsonos-darwin-arm64`, plus `checksums.txt`) are attached as GitHub Release assets.
+Commits and pull request titles on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). Pushing to `main` triggers Release Please to maintain release PRs and `CHANGELOG.md`. On the 1st of each month at `09:00 UTC`, a scheduled run auto-merges and publishes any pending release (including Dependabot `chore(deps):` updates) as long as no other release occurred since the previous scheduled run. When a release is created, multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/janthoe/airsonos` and prebuilt binaries (`airsonos-linux-amd64`, `airsonos-linux-arm64`, `airsonos-darwin-arm64`, plus `checksums.txt`) are attached as GitHub Release assets.
 
 ## Documentation
 

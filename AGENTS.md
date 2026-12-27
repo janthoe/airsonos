@@ -41,7 +41,7 @@ airsonos/
 │       ├── ci.yml              # Build, vet, race test, and Docker smoke check
 │       ├── dependabot-automerge.yml # Auto-merge non-security Dependabot PRs
 │       ├── pr-title.yml        # Conventional Commits PR title check
-│       └── release-please.yml  # Release Please + multi-arch GHCR images & release binaries
+│       └── release-please.yml  # Release Please, monthly auto-release, GHCR images & release binaries
 ├── cmd/airsonos/
 │   ├── main.go                 # CLI flags (-p, --ffmpeg, -i discovery, etc.), fail-fast ffmpeg check, console
 │   └── main_test.go            # CLI fail-fast and flag tests
