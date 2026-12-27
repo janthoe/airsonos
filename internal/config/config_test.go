@@ -15,8 +15,8 @@ func TestLoadBoundaries(t *testing.T) {
 		if found {
 			t.Fatalf("expected found=false for missing file")
 		}
-		if cfg.Common.Codec != "flac" || cfg.Common.Protocol != ProtocolAirPlay2 || cfg.Common.Icon != IconSpeaker || cfg.Common.Latency != "1000:0" || cfg.Common.MaxVolume != 100 || !cfg.Common.Enabled {
-			t.Fatalf("unexpected defaults: %+v", cfg.Common)
+		if cfg.Common.Codec != "flac" || cfg.Common.Protocol != ProtocolAirPlay2 || cfg.Common.Icon != IconSpeaker || cfg.Common.Latency != "1000:0" || cfg.Common.MaxVolume != 100 || !cfg.Common.Enabled || cfg.MetricsAddr != DefaultMetricsAddr {
+			t.Fatalf("unexpected defaults: %+v metrics=%q", cfg.Common, cfg.MetricsAddr)
 		}
 	})
 
@@ -90,6 +90,28 @@ func TestLoadBoundaries(t *testing.T) {
 		}
 		if _, _, err := Load(p2); err == nil {
 			t.Fatalf("expected error on invalid device icon")
+		}
+	})
+
+	t.Run("metrics_addr off and invalid", func(t *testing.T) {
+		p := filepath.Join(t.TempDir(), "metricsoff.yaml")
+		if err := os.WriteFile(p, []byte("metrics_addr: \"off\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, _, err := Load(p)
+		if err != nil {
+			t.Fatalf("unexpected error for metrics_addr off: %v", err)
+		}
+		if cfg.MetricsAddr != "" {
+			t.Fatalf("expected empty MetricsAddr for off, got %q", cfg.MetricsAddr)
+		}
+
+		p2 := filepath.Join(t.TempDir(), "metricsbad.yaml")
+		if err := os.WriteFile(p2, []byte("metrics_addr: not-a-host-port\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := Load(p2); err == nil {
+			t.Fatalf("expected error on invalid metrics_addr")
 		}
 	})
 }
@@ -284,6 +306,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	cfg.Binding = "en0"
 	cfg.Ports = "5000:64"
 	cfg.FFmpegPath = "/opt/homebrew/bin/ffmpeg"
+	cfg.MetricsAddr = "127.0.0.1:9491"
 	cfg.Common.Protocol = ProtocolAirPlay2
 	cfg.Common.Icon = IconAirPlay
 	disabled := false
@@ -305,7 +328,7 @@ func TestSaveAndLoadRoundTrip(t *testing.T) {
 	if err != nil || !found {
 		t.Fatalf("Load failed: found=%v err=%v", found, err)
 	}
-	if loaded.Binding != "en0" || loaded.Ports != "5000:64" || loaded.FFmpegPath != "/opt/homebrew/bin/ffmpeg" || loaded.Common.Protocol != ProtocolAirPlay2 || loaded.Common.Icon != IconAirPlay || len(loaded.Devices) != 1 {
+	if loaded.Binding != "en0" || loaded.Ports != "5000:64" || loaded.FFmpegPath != "/opt/homebrew/bin/ffmpeg" || loaded.MetricsAddr != "127.0.0.1:9491" || loaded.Common.Protocol != ProtocolAirPlay2 || loaded.Common.Icon != IconAirPlay || len(loaded.Devices) != 1 {
 		t.Fatalf("round-trip mismatch: %+v", loaded)
 	}
 	eff, _ := loaded.EffectiveFor("uuid:RINCON_5CAAFD53117001400")

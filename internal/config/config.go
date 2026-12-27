@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	DefaultMaxPlayers = 32
-	DefaultPortRange  = 128
+	DefaultMaxPlayers  = 32
+	DefaultPortRange   = 128
+	DefaultMetricsAddr = ":9490"
 
 	ProtocolAirPlay1 = "airplay1"
 	ProtocolAirPlay2 = "airplay2"
@@ -29,14 +30,15 @@ const (
 
 // Config holds top-level airsonos configuration loaded from YAML.
 type Config struct {
-	LogLevel   string         `yaml:"log_level"`
-	LogLimit   int            `yaml:"log_limit"`
-	MaxPlayers int            `yaml:"max_players"`
-	Binding    string         `yaml:"binding"`
-	Ports      string         `yaml:"ports"`
-	FFmpegPath string         `yaml:"ffmpeg_path,omitempty"`
-	Common     CommonConfig   `yaml:"common"`
-	Devices    []DeviceConfig `yaml:"devices,omitempty"`
+	LogLevel    string         `yaml:"log_level"`
+	LogLimit    int            `yaml:"log_limit"`
+	MaxPlayers  int            `yaml:"max_players"`
+	Binding     string         `yaml:"binding"`
+	Ports       string         `yaml:"ports"`
+	FFmpegPath  string         `yaml:"ffmpeg_path,omitempty"`
+	MetricsAddr string         `yaml:"metrics_addr,omitempty"`
+	Common      CommonConfig   `yaml:"common"`
+	Devices     []DeviceConfig `yaml:"devices,omitempty"`
 }
 
 // CommonConfig holds default per-player settings under `common:`.
@@ -73,9 +75,10 @@ type DeviceConfig struct {
 // Default returns a Config populated with AirSonos defaults.
 func Default() *Config {
 	return &Config{
-		LogLevel:   "info",
-		LogLimit:   -1,
-		MaxPlayers: DefaultMaxPlayers,
+		LogLevel:    "info",
+		LogLimit:    -1,
+		MaxPlayers:  DefaultMaxPlayers,
+		MetricsAddr: DefaultMetricsAddr,
 		Common: CommonConfig{
 			Enabled:    true,
 			Protocol:   ProtocolAirPlay2,
@@ -120,6 +123,12 @@ func Load(path string) (*Config, bool, error) {
 	cfg.Common.MaxVolume = ClampVolume(cfg.Common.MaxVolume)
 	if cfg.MaxPlayers <= 0 {
 		cfg.MaxPlayers = DefaultMaxPlayers
+	}
+	cfg.MetricsAddr = NormalizeMetricsAddr(cfg.MetricsAddr)
+	if cfg.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(cfg.MetricsAddr); err != nil {
+			return nil, true, fmt.Errorf("parse config %s: invalid metrics_addr %q: %w", path, cfg.MetricsAddr, err)
+		}
 	}
 	proto, err := NormalizeProtocol(cfg.Common.Protocol)
 	if err != nil {
@@ -310,6 +319,18 @@ func NormalizeIcon(s string) (string, error) {
 		return i, nil
 	default:
 		return "", fmt.Errorf("unsupported icon %q (supported: %s, %s, %s)", s, IconSpeaker, IconHomePod, IconAirPlay)
+	}
+}
+
+// NormalizeMetricsAddr trims s and maps disable keywords ("off", "disabled",
+// "none", "false") to an empty string so the observability server stays off.
+func NormalizeMetricsAddr(s string) string {
+	trimmed := strings.TrimSpace(s)
+	switch strings.ToLower(trimmed) {
+	case "", "off", "disabled", "none", "false":
+		return ""
+	default:
+		return trimmed
 	}
 }
 

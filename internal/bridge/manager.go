@@ -946,6 +946,42 @@ func (m *Manager) HasDevice(udn string) bool {
 	return m.getDevice(udn) != nil
 }
 
+// Stats holds a point-in-time snapshot of managed Sonos S2 player counts.
+type Stats struct {
+	Coordinators int
+	Slaves       int
+	Disabled     int
+	Streaming    int
+}
+
+// Stats returns a snapshot of player counts grouped by role and playback state.
+func (m *Manager) Stats() Stats {
+	m.mu.Lock()
+	devs := make([]*Device, 0, len(m.devices))
+	for _, d := range m.devices {
+		devs = append(devs, d)
+	}
+	m.mu.Unlock()
+
+	var st Stats
+	for _, d := range devs {
+		d.mu.Lock()
+		switch {
+		case !d.Enabled:
+			st.Disabled++
+		case d.IsSlave:
+			st.Slaves++
+		default:
+			st.Coordinators++
+		}
+		if d.State == "PLAYING" {
+			st.Streaming++
+		}
+		d.mu.Unlock()
+	}
+	return st
+}
+
 // DumpDevices formats active (or all including disabled) devices for interactive console inspection.
 func (m *Manager) DumpDevices(all bool) string {
 	m.mu.Lock()

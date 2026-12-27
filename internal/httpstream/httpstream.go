@@ -10,6 +10,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"airsonos/internal/telemetry"
 )
 
 const (
@@ -102,6 +104,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 	}
 	s.total += uint64(len(data))
 	s.cond.Broadcast()
+	telemetry.AddStreamBytesWritten(len(p))
 	return len(p), nil
 }
 
@@ -181,14 +184,23 @@ func (s *Stream) serveConn(conn net.Conn) {
 	}
 
 	if method == "HEAD" {
+		telemetry.ObserveStreamRequest("HEAD", "200")
 		hdr := formatHTTPResponseHeaders(false, 0, 0, s.mimeType)
 		_, _ = conn.Write([]byte(hdr))
 		return
 	}
 	if method != "GET" {
+		telemetry.ObserveStreamRequest(method, "405")
 		_, _ = conn.Write([]byte("HTTP/1.0 405 Method Not Allowed\r\nConnection: close\r\n\r\n"))
 		return
 	}
+
+	if hasRange {
+		telemetry.IncStreamRangeRequest()
+	}
+
+	telemetry.IncStreamActiveConn()
+	defer telemetry.DecStreamActiveConn()
 
 	// Replace any previously connected GET consumer cleanly.
 	s.mu.Lock()
@@ -237,6 +249,12 @@ func (s *Stream) serveConn(conn net.Conn) {
 		s.onFirstGET()
 	}
 
+	statusCode := "200"
+	if sendPartial {
+		statusCode = "206"
+	}
+	telemetry.ObserveStreamRequest("GET", statusCode)
+
 	hdr := formatHTTPResponseHeaders(sendPartial, cursor, total, s.mimeType)
 	if _, err := conn.Write([]byte(hdr)); err != nil {
 		return
@@ -250,7 +268,9 @@ func (s *Stream) serveConn(conn net.Conn) {
 		}
 		cursor = nextCursor
 		if n > 0 {
-			if _, err := conn.Write(buf[:n]); err != nil {
+			written, err := conn.Write(buf[:n])
+			telemetry.AddStreamBytesSent(written)
+			if err != nil {
 				return
 			}
 		}
@@ -277,6 +297,7 @@ func (s *Stream) readChunk(cursor uint64, seq uint64, dst []byte) (int, uint64, 
 		if cursor < oldest {
 			// Slow HTTP reader fell behind >2 MiB cache; advance to oldest available byte.
 			cursor = oldest
+			telemetry.IncStreamBufferOverrun()
 		}
 	}
 

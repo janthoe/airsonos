@@ -77,6 +77,7 @@ airsonos/
 │   │   ├── mdns.go             # Dual _airplay._tcp + _raop._tcp advertisement (63-byte UTF-8 truncation) & _dacp._tcp
 │   │   └── identity.go         # Deterministic Ed25519 keypair & RFC 4122 v5 UUID derivation
 │   ├── raop/                   # Preserved AirPlay 1 fallback (crypto, dacp, dmap alias, server, streamer)
+│   ├── telemetry/              # Prometheus /metrics, /healthz HTTP server, HTTP/SOAP/GENA & player collectors
 │   └── sonos/
 │       ├── discovery.go        # SSDP ZonePlayer:1 search/parse & S2 description gate (swGen >= 2)
 │       ├── soap.go             # UPnP SOAP 1.1 client, XML-escaped BuildDIDL, serialized ActionQueue

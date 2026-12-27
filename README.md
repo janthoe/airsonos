@@ -19,49 +19,88 @@ Built in **pure Go (`CGO_ENABLED=0`)** as a minimal multi-arch Alpine Docker ima
 - Serves continuous **FLAC** (default) or **WAV** streams over HTTP/1.0 with a 2 MiB circular replay cache (`Range` support).
 - Bidirectional volume sync with Sonos `ZoneGroupTopology` scaling and 1000 ms echo suppression.
 
-## Quick Start (Ubuntu / Linux with Docker)
+## Quick Start (Linux with Docker Compose)
 
-The recommended deployment runs the published multi-arch image (`ghcr.io/janthoe/airsonos:latest`) on a Linux host (e.g., Ubuntu) with Docker and Docker Compose. Images are published to GitHub Container Registry on every release.
+`airsonos` is built and published as a multi-arch Alpine image (`ghcr.io/janthoe/airsonos:latest`, `linux/amd64` and `linux/arm64`) designed to run on a **native Linux host** (Ubuntu, Debian, or Raspberry Pi OS) with Docker Engine and Docker Compose v2.
 
-### Using Docker Compose (Recommended)
+> **Linux host requirement**: `network_mode: host` requires a native Linux host so the container shares the host's real LAN interface for SSDP multicast (`239.255.255.250:1900`), mDNS (`224.0.0.251:5353`), LAN-routable HTTP pull/GENA callbacks, and dynamic AirPlay 2 ports. Docker Desktop on macOS/Windows runs containers inside a Linux VM that does not bridge LAN multicast — on macOS, use the [native binary](#macos-native-binary) instead. An Avahi reflector on a NAT bridge cannot replace host networking; if you prefer not to share the host network namespace on Linux, enable the commented `macvlan` alternative in [docker-compose.yml](docker-compose.yml).
 
-1. Create a directory for your config and download [docker-compose.yml](docker-compose.yml):
+### Deploy with Docker Compose
+
+1. Create a config directory owned by UID/GID `1000` (the non-root `airsonos` user inside the container) and download [docker-compose.yml](docker-compose.yml):
    ```bash
    mkdir -p airsonos/config
+   sudo chown 1000:1000 airsonos/config
    cd airsonos
    curl -fsSLO https://raw.githubusercontent.com/janthoe/airsonos/main/docker-compose.yml
    ```
-   *(If you run a custom config, place it at `./config/config.yaml`. The container runs as UID/GID `1000`, so ensure `./config` is writable by `1000:1000` if using `-I` auto-save or `-i` discovery.)*
 
-2. Start `airsonos`:
+2. *(Optional)* Generate a starter `config.yaml` from discovered Sonos S2 players:
+   ```bash
+   docker compose run --rm airsonos -i /config/config.yaml
+   ```
+
+3. Start the container:
    ```bash
    docker compose up -d
    ```
 
-3. View logs or follow discovery:
+4. Check container health and logs:
    ```bash
+   docker compose ps
+   curl -fsS http://127.0.0.1:9490/healthz
    docker compose logs -f
    ```
+   `docker compose ps` should report `(healthy)` once the bridge manager finishes initializing.
 
-4. Optionally generate a starter `config.yaml` with discovered Sonos S2 players:
+5. *(Optional)* If `ufw` is enabled on your Linux host, allow LAN discovery and optional Prometheus scraping:
    ```bash
-   docker compose run --rm airsonos -i /config/config.yaml
-   docker compose restart
+   sudo ufw allow in on eth0 proto udp to any port 5353,1900 comment "airsonos mDNS/SSDP"
+   # Optional: only if Prometheus scrapes from another host
+   sudo ufw allow in on eth0 proto tcp to any port 9490 comment "airsonos metrics"
    ```
+   *(Replace `eth0` with your LAN interface name from `ip route`.)*
 
 ### Using `docker run`
 
 ```bash
 mkdir -p ./config
+sudo chown 1000:1000 ./config
 docker run -d \
   --name airsonos \
   --restart unless-stopped \
   --network=host \
   -v "$(pwd)/config:/config" \
+  --health-cmd="/usr/local/bin/airsonos --healthcheck -x /config/config.yaml" \
+  --health-interval=30s \
+  --health-timeout=5s \
+  --health-start-period=10s \
+  --health-retries=3 \
   ghcr.io/janthoe/airsonos:latest
 ```
 
-> **Networking note**: `network_mode: host` is required on Linux because `airsonos` uses embedded pure-Go mDNS (`brutella/dnssd` on UDP `5353`), SSDP multicast (`239.255.255.250:1900`), LAN-routable HTTP pull and GENA callback URLs, and dynamic AirPlay ports. An Avahi reflector on a NAT bridge cannot replace host networking. If you prefer not to share the host network namespace, enable the commented `macvlan` example in [docker-compose.yml](docker-compose.yml) to give the container its own L2 LAN IP.
+## Observability & Health Check
+
+An embedded HTTP server listens on `:9490` by default (configurable via `metrics_addr` or `--metrics-addr`; set to `"off"` to disable). It is skipped during `-i` discovery-only mode.
+
+- **`GET` / `HEAD /healthz`**: Returns `200 OK` JSON `{"status":"ok","coordinators":N,"slaves":M,"disabled":D,"streaming":S}` once the bridge is running, or `503 Service Unavailable` (`{"status":"starting"}`) during startup/restart. Used by the built-in `--healthcheck` command in the `Dockerfile` and `docker-compose.yml` health checks.
+- **`GET /metrics`**: Prometheus exposition format exposing:
+  - **Process & runtime resource usage**: `process_*` (Linux `/proc` CPU seconds, RSS/VSZ memory, open/max FDs, start time) and `go_*` (goroutines, heap/alloc/GC, threads).
+  - **HTTP audio stream server**: `airsonos_http_stream_requests_total{method,status}`, `airsonos_http_stream_active_connections`, `airsonos_http_stream_bytes_written_total`, `airsonos_http_stream_bytes_sent_total`, `airsonos_http_stream_range_requests_total`, `airsonos_http_stream_buffer_overruns_total`.
+  - **Sonos HTTP SOAP/GENA**: `airsonos_sonos_soap_requests_total{action,status}`, `airsonos_sonos_soap_duration_seconds{action}` (native histogram), `airsonos_sonos_gena_notifications_total{status}`.
+  - **Observability HTTP server**: `airsonos_http_requests_total{handler,method,status}`, `airsonos_http_request_duration_seconds{handler,method}` (native histogram).
+  - **Players & build**: `airsonos_players{role="coordinator"|"slave"|"disabled"}`, `airsonos_players_streaming`, `airsonos_build_info{version}`.
+
+Example `prometheus.yml` scrape configuration:
+
+```yaml
+scrape_configs:
+  - job_name: airsonos
+    scrape_interval: 15s
+    scrape_native_histograms: true
+    static_configs:
+      - targets: ["<linux-host-ip>:9490"]
+```
 
 ## Configuration (`config.yaml`)
 
@@ -73,6 +112,7 @@ max_players: 32
 binding: ""
 ports: ""
 ffmpeg_path: ""          # optional path to ffmpeg (defaults to "ffmpeg" on PATH)
+metrics_addr: ":9490"    # Prometheus /metrics and /healthz HTTP address ("off" to disable)
 common:
   enabled: true
   protocol: airplay2     # airplay2 (single-room pacing; no AirPlay 2 multi-room grouping) | airplay1
@@ -99,6 +139,8 @@ Pass flags via `command:` in [docker-compose.yml](docker-compose.yml) or on the 
 - `-p <airplay2|airplay1>` — AirPlay protocol (`airplay2` default, `airplay1` fallback)
 - `--icon <speaker|homepod|airplay>` — AirPlay 2 picker icon (`speaker` default, `homepod`, or `airplay`)
 - `--ffmpeg <path>` — path to `ffmpeg` binary (default: `ffmpeg` on `PATH`)
+- `--metrics-addr <addr|off>` — HTTP address for Prometheus `/metrics` and `/healthz` (default `:9490`, `"off"` to disable)
+- `--healthcheck` — probe the running `/healthz` endpoint (honoring `metrics_addr` / `-x`) and exit `0` if healthy
 - `-b <ip|iface>` — network interface name or IPv4 address to bind
 - `-a <port>[:<count>]` — inbound port base and count (default range 128) for RTSP/RTP/event/buffered ports
 - `-c <flac[:<level>/<blocksize>]|wav>` — output audio codec (`flac` default, `wav` uncompressed; FLAC blocksize `1152..16384`)
@@ -125,6 +167,7 @@ Pass flags via `command:` in [docker-compose.yml](docker-compose.yml) or on the 
 ## Network Ports
 - UDP `5353` — mDNS (`_airplay._tcp`, `_raop._tcp`, and `_dacp._tcp` for AirPlay 1)
 - UDP `1900` — SSDP multicast (`239.255.255.250:1900`)
+- TCP `9490` — Prometheus `/metrics` and `/healthz` HTTP server (configurable via `metrics_addr` / `--metrics-addr`)
 - TCP `RTSP`, `Event`, `Buffered Audio`, and `HTTP` stream pull ports (ephemeral, or constrained via `-a`)
 - UDP `NTP` timing & realtime `RTP` (`DATA`, `CONTROL`) per active stream (ephemeral, or constrained via `-a`)
 

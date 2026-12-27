@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"airsonos/internal/telemetry"
 )
 
 const MaxSubscribeRetries = 3
@@ -107,11 +109,13 @@ func (g *GENAServer) Close(ctx context.Context) error {
 
 func (g *GENAServer) handleNotify(w http.ResponseWriter, r *http.Request) {
 	if r.Method != "NOTIFY" {
+		telemetry.ObserveGENANotify("405")
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return
 	}
 	body, err := io.ReadAll(io.LimitReader(r.Body, 256*1024))
 	if err != nil {
+		telemetry.ObserveGENANotify("400")
 		w.WriteHeader(http.StatusBadRequest)
 		return
 	}
@@ -124,6 +128,7 @@ func (g *GENAServer) handleNotify(w http.ResponseWriter, r *http.Request) {
 			cb(sid, vol)
 		}
 	}
+	telemetry.ObserveGENANotify("200")
 	w.WriteHeader(http.StatusOK)
 }
 

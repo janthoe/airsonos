@@ -5,13 +5,23 @@ services:
     # build: .
     container_name: airsonos
     restart: unless-stopped
-    # Required for LAN L2 access: SSDP (UDP 1900), mDNS (UDP 5353),
-    # Sonos HTTP pull streams, GENA callbacks, and dynamic AirPlay 2 ports.
+    # Requires a native Linux host for L2 multicast access: SSDP (UDP 1900),
+    # mDNS (UDP 5353), Sonos HTTP pull streams, GENA callbacks, dynamic AirPlay 2
+    # ports, and the health/metrics server (TCP 9490).
     network_mode: host
     volumes:
+      # Container runs as UID/GID 1000; on Linux ensure ./config is writable:
+      # sudo chown 1000:1000 ./config
       - ./config:/config
-    # Optional flags: add "-b", "<iface>", "-d", "debug", "-c", "wav", "-l", "1000:500", or "-p", "airplay1"
+    # Optional flags: add "-b", "<iface>", "-d", "debug", "-c", "wav", "-l", "1000:500",
+    # "-p", "airplay1", "--icon", "homepod", or "--metrics-addr", "127.0.0.1:9490" (or "off")
     command: ["-Z", "-x", "/config/config.yaml"]
+    healthcheck:
+      test: ["CMD", "/usr/local/bin/airsonos", "--healthcheck", "-x", "/config/config.yaml"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
 
     # Non-host-network alternative (macvlan gives the container its own LAN IP).
     # Note: remove `network_mode: host` above if enabling `networks` + `macvlan` below.

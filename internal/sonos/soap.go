@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"airsonos/internal/telemetry"
 )
 
 // Metadata holds track or stream metadata embedded into DIDL-Lite.
@@ -154,19 +156,24 @@ func (c *SOAPClient) Call(ctx context.Context, controlURL, serviceType, action s
 	if client == nil {
 		client = http.DefaultClient
 	}
+	start := time.Now()
 	resp, err := client.Do(req)
 	if err != nil {
+		telemetry.ObserveSOAPRequest(action, "error", time.Since(start))
 		return nil, err
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024*1024))
 	if err != nil {
+		telemetry.ObserveSOAPRequest(action, "error", time.Since(start))
 		return nil, err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		telemetry.ObserveSOAPRequest(action, "http_"+strconv.Itoa(resp.StatusCode), time.Since(start))
 		return body, fmt.Errorf("SOAP %s HTTP %d", action, resp.StatusCode)
 	}
+	telemetry.ObserveSOAPRequest(action, "ok", time.Since(start))
 	return body, nil
 }
 

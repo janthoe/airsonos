@@ -21,6 +21,7 @@ import (
 	"airsonos/internal/codec/ffmpeg"
 	"airsonos/internal/config"
 	"airsonos/internal/sonos"
+	"airsonos/internal/telemetry"
 )
 
 var version = "dev"
@@ -32,26 +33,28 @@ func main() {
 func run(args []string) int {
 	fs := flag.NewFlagSet("airsonos", flag.ContinueOnError)
 	var (
-		bindFlag       = fs.String("b", "", "network interface or IPv4 address (optional :port)")
-		portsFlag      = fs.String("a", "", "inbound port and range <port>[:<count>] for RTP and HTTP")
-		protocolFlag   = fs.String("p", "", "airplay protocol: airplay2 | airplay1 (default airplay2)")
-		iconFlag       = fs.String("icon", "", "AirPlay 2 picker icon: speaker | homepod | airplay (default speaker)")
-		ffmpegFlag     = fs.String("ffmpeg", "", "path to ffmpeg binary (default: ffmpeg on PATH)")
-		codecFlag      = fs.String("c", "", "audio codec: flac | wav")
-		streamTypeFlag = fs.String("S", "", "how Sonos presents the stream: broadcast | track")
-		cfgPathFlag    = fs.String("x", "./config.yaml", "read config from YAML file")
-		discoverPath   = fs.String("i", "", "discover Sonos S2 players, save YAML config, and exit")
-		autoSaveFlag   = fs.Bool("I", false, "auto save config on network scan")
-		latencyFlag    = fs.String("l", "", "RTP and HTTP latency <[rtp][:http][:f]> (ms)")
-		driftFlag      = fs.Bool("r", false, "let timing reference drift (no frame insert/drop)")
-		maxVolFlag     = fs.Int("v", -1, "maximum volume (0..100)")
-		nameFmtFlag    = fs.String("N", "%s+", "transform AirPlay speaker name (%s = room/friendly name)")
-		logFlag        = fs.String("d", "", "set log level: error|warn|info|debug (or all=<level>)")
-		logFileFlag    = fs.String("f", "", "write logs to file")
-		maxPlayersFlag = fs.Int("u", -1, "maximum Sonos S2 players")
-		nonInteractive = fs.Bool("Z", false, "non-interactive mode")
-		noFlushFlag    = fs.Bool("noflush", false, "ignore AirPlay FLUSH command")
-		showHelp       = fs.Bool("h", false, "show help")
+		bindFlag        = fs.String("b", "", "network interface or IPv4 address (optional :port)")
+		portsFlag       = fs.String("a", "", "inbound port and range <port>[:<count>] for RTP and HTTP")
+		protocolFlag    = fs.String("p", "", "airplay protocol: airplay2 | airplay1 (default airplay2)")
+		iconFlag        = fs.String("icon", "", "AirPlay 2 picker icon: speaker | homepod | airplay (default speaker)")
+		ffmpegFlag      = fs.String("ffmpeg", "", "path to ffmpeg binary (default: ffmpeg on PATH)")
+		metricsAddrFlag = fs.String("metrics-addr", "", "HTTP address for Prometheus /metrics and /healthz (default :9490, \"off\" to disable)")
+		healthCheckFlag = fs.Bool("healthcheck", false, "probe the running /healthz endpoint and exit 0 if healthy")
+		codecFlag       = fs.String("c", "", "audio codec: flac | wav")
+		streamTypeFlag  = fs.String("S", "", "how Sonos presents the stream: broadcast | track")
+		cfgPathFlag     = fs.String("x", "./config.yaml", "read config from YAML file")
+		discoverPath    = fs.String("i", "", "discover Sonos S2 players, save YAML config, and exit")
+		autoSaveFlag    = fs.Bool("I", false, "auto save config on network scan")
+		latencyFlag     = fs.String("l", "", "RTP and HTTP latency <[rtp][:http][:f]> (ms)")
+		driftFlag       = fs.Bool("r", false, "let timing reference drift (no frame insert/drop)")
+		maxVolFlag      = fs.Int("v", -1, "maximum volume (0..100)")
+		nameFmtFlag     = fs.String("N", "%s+", "transform AirPlay speaker name (%s = room/friendly name)")
+		logFlag         = fs.String("d", "", "set log level: error|warn|info|debug (or all=<level>)")
+		logFileFlag     = fs.String("f", "", "write logs to file")
+		maxPlayersFlag  = fs.Int("u", -1, "maximum Sonos S2 players")
+		nonInteractive  = fs.Bool("Z", false, "non-interactive mode")
+		noFlushFlag     = fs.Bool("noflush", false, "ignore AirPlay FLUSH command")
+		showHelp        = fs.Bool("h", false, "show help")
 	)
 
 	// Allow GNU-style --noflush and --ffmpeg alongside single-dash flags.
@@ -68,6 +71,12 @@ func run(args []string) int {
 			normalized = append(normalized, "-icon")
 		case strings.HasPrefix(a, "--icon="):
 			normalized = append(normalized, "-icon="+strings.TrimPrefix(a, "--icon="))
+		case a == "--metrics-addr":
+			normalized = append(normalized, "-metrics-addr")
+		case strings.HasPrefix(a, "--metrics-addr="):
+			normalized = append(normalized, "-metrics-addr="+strings.TrimPrefix(a, "--metrics-addr="))
+		case a == "--healthcheck":
+			normalized = append(normalized, "-healthcheck")
 		default:
 			normalized = append(normalized, a)
 		}
@@ -103,6 +112,9 @@ func run(args []string) int {
 	if *ffmpegFlag != "" {
 		cfg.FFmpegPath = *ffmpegFlag
 	}
+	if *metricsAddrFlag != "" {
+		cfg.MetricsAddr = *metricsAddrFlag
+	}
 	if *codecFlag != "" {
 		cfg.Common.Codec = *codecFlag
 	}
@@ -134,6 +146,10 @@ func run(args []string) int {
 			lvl = after
 		}
 		cfg.LogLevel = lvl
+	}
+
+	if *healthCheckFlag {
+		return runHealthCheck(config.NormalizeMetricsAddr(cfg.MetricsAddr))
 	}
 
 	var logWriter io.Writer = os.Stderr
@@ -182,6 +198,13 @@ func run(args []string) int {
 		icon = config.IconSpeaker
 	}
 	cfg.Common.Icon = icon
+	cfg.MetricsAddr = config.NormalizeMetricsAddr(cfg.MetricsAddr)
+	if cfg.MetricsAddr != "" {
+		if _, _, err := net.SplitHostPort(cfg.MetricsAddr); err != nil {
+			logger.Error("invalid metrics_addr", "value", cfg.MetricsAddr, "err", err)
+			return 1
+		}
+	}
 
 	if *discoverPath == "" {
 		if cfg.UsesAirPlay2() {
@@ -224,6 +247,38 @@ func run(args []string) int {
 
 	if !*nonInteractive {
 		go runInteractiveConsole(sigCtx, stopSignals, getMgr, levelVar, *cfgPathFlag, logger)
+	}
+
+	var telemetrySrv *telemetry.Server
+	if cfg.MetricsAddr != "" {
+		telemetrySrv, err = telemetry.NewServer(telemetry.ServerConfig{
+			Addr:    cfg.MetricsAddr,
+			Version: version,
+			Logger:  logger,
+			HealthCheck: func() (bool, telemetry.PlayerStats) {
+				m := getMgr()
+				if m == nil {
+					return false, telemetry.PlayerStats{}
+				}
+				st := m.Stats()
+				return true, telemetry.PlayerStats{
+					Coordinators: st.Coordinators,
+					Slaves:       st.Slaves,
+					Disabled:     st.Disabled,
+					Streaming:    st.Streaming,
+				}
+			},
+		})
+		if err != nil {
+			logger.Error("failed to start telemetry HTTP server", "addr", cfg.MetricsAddr, "err", err)
+			return 1
+		}
+		logger.Info("Telemetry HTTP server started", "addr", telemetrySrv.Addr())
+		defer func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+			defer cancel()
+			_ = telemetrySrv.Close(shutdownCtx)
+		}()
 	}
 
 	for {
@@ -404,6 +459,43 @@ func runDiscoveryOnly(cfg *config.Config, bindIP net.IP, discoverPath, nameFmt s
 		return 1
 	}
 	logger.Info("Saved Sonos S2 config", "path", discoverPath, "devices", len(cfg.Devices))
+	return 0
+}
+
+func healthCheckURL(metricsAddr string) (string, error) {
+	host, port, err := net.SplitHostPort(metricsAddr)
+	if err != nil {
+		return "", fmt.Errorf("invalid metrics_addr %q: %w", metricsAddr, err)
+	}
+	switch host {
+	case "", "0.0.0.0", "::":
+		host = "127.0.0.1"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/healthz", nil
+}
+
+func runHealthCheck(metricsAddr string) int {
+	if metricsAddr == "" {
+		fmt.Fprintln(os.Stderr, "healthcheck failed: metrics_addr is disabled")
+		return 1
+	}
+	url, err := healthCheckURL(metricsAddr)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+		return 1
+	}
+	client := &http.Client{Timeout: 3 * time.Second}
+	resp, err := client.Get(url)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "healthcheck failed: %v\n", err)
+		return 1
+	}
+	_, _ = io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		fmt.Fprintf(os.Stderr, "healthcheck failed: HTTP %d\n", resp.StatusCode)
+		return 1
+	}
 	return 0
 }
 

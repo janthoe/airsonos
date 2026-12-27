@@ -38,5 +38,9 @@ COPY --from=builder /out/airsonos /usr/local/bin/airsonos
 USER airsonos
 WORKDIR /config
 
+EXPOSE 9490/tcp
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+	CMD ["/usr/local/bin/airsonos", "--healthcheck", "-x", "/config/config.yaml"]
+
 ENTRYPOINT ["/usr/local/bin/airsonos"]
 CMD ["-Z", "-x", "/config/config.yaml"]
