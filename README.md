@@ -228,3 +228,13 @@ make help          # List all targets
 ### Releasing
 
 Commits and pull request titles on `main` follow [Conventional Commits](https://www.conventionalcommits.org/). Pushing to `main` triggers Release Please to maintain release PRs and `CHANGELOG.md`. When a release is created, multi-arch Docker images (`linux/amd64`, `linux/arm64`) are published to `ghcr.io/janthoe/airsonos` and prebuilt binaries (`airsonos-linux-amd64`, `airsonos-linux-arm64`, `airsonos-darwin-arm64`, plus `checksums.txt`) are attached as GitHub Release assets.
+
+## Documentation
+
+Developer and contributor docs live in [docs/](docs/README.md):
+
+- [Architecture](docs/architecture.md) — package layout, concurrency, lock-ordering invariants, networking, and observability
+- [AirPlay 1 (RAOP) Spec](docs/airplay1.md) — mDNS, RTSP/1.0, RSA-OAEP + AES-128-CBC, RTP/NTP UDP, and DACP feedback
+- [AirPlay 2 Spec & Notes](docs/airplay2.md) — dual mDNS, HAP pairing, FairPlay SAPv3, Type 103/96 audio, and live macOS/iOS findings (Bit 41 PTP, Bit 26 speaker icon split)
+- [Streaming Flow](docs/streaming-flow.md) — end-to-end pipeline, transcoding, 2 MiB HTTP cache, startup latency tuning (~4s → ~1.5s), and echo suppression
+- [Sonos S2 Spec](docs/sonos.md) — SSDP discovery, S2 gate, `ZoneGroupTopology`, UPnP SOAP, GENA eventing, and HTTP pull quirks

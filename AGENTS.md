@@ -84,6 +84,7 @@ airsonos/
 │       ├── topology.go         # ZoneGroupState parser & float64 group volume scaling
 │       └── gena.go             # GENA HTTP callback server, LastChange Master volume parser, SUBSCRIBE/RENEW
 ├── assets/                     # Project logo SVG (logo.svg)
+├── docs/                       # Architecture, AirPlay 1/2, streaming flow, and Sonos S2 docs
 ├── plans/                      # Implementation plans
 ├── Makefile                    # Pure-Go build, cross-compile, format, vet, and test targets
 ├── Dockerfile                  # Multi-stage Alpine image with static binary, ffmpeg, OCI labels
