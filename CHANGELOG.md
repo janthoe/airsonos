@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.3](https://github.com/janthoe/airsonos/compare/v0.1.2...v0.1.3) (2026-12-27)
+
+
+### Documentation
+
+* add architecture, protocol specs, and streaming flow documentation ([24e414d](https://github.com/janthoe/airsonos/commit/24e414d31e3813fdff6d7841be0c2b9be8de51a0))
+
+
+### Continuous Integration
+
+* add monthly auto-release workflow for pending and dependency updates ([6801c82](https://github.com/janthoe/airsonos/commit/6801c82746959b19906f5b2c6863db0130154d34))
+* publish Linux and macOS arm64 binaries on release ([a8b5f18](https://github.com/janthoe/airsonos/commit/a8b5f18af898022aa01d7545fb02e1e8fe0e2814))
+
+
+### Miscellaneous Chores
+
+* add MIT license and document as-is maintenance policy ([41995e4](https://github.com/janthoe/airsonos/commit/41995e4afb761d9f0bf9f70938c6cbeec0d92830))
+* **deps:** bump github.com/prometheus/common from 0.72.0 to 0.74.0 ([#6](https://github.com/janthoe/airsonos/issues/6)) ([9e1757c](https://github.com/janthoe/airsonos/commit/9e1757c62b9393b1c9c5ec0ad60f8102f0622253))
+
 ## [0.1.2](https://github.com/janthoe/airsonos/compare/v0.1.1...v0.1.2) (2026-12-27)
 
 
