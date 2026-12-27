@@ -171,26 +171,38 @@ func TestHTTPStream_HEAD_Range_Wraparound_Disconnect(t *testing.T) {
 		t.Fatalf("evicted Content-Range=%q, want %q", hdrs2["content-range"], wantCR2)
 	}
 
-	// Live write after reconnect must stream immediately to conn2.
+	// Drain the retained 2 MiB replay window first so conn2's cursor reaches
+	// total before livePayload evicts oldest bytes from the circular cache.
+	replayWant := make([]byte, CacheSize)
+	copy(replayWant, chunk1[oldest:])
+	copy(replayWant[len(chunk1)-int(oldest):], chunk2)
+
+	replayGot := make([]byte, len(replayWant))
+	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(br2, replayGot); err != nil {
+		_ = conn2.Close()
+		t.Fatalf("read evicted replay: %v", err)
+	}
+	if !bytes.Equal(replayGot, replayWant) {
+		_ = conn2.Close()
+		t.Fatal("evicted replay payload mismatch")
+	}
+
+	// Live write after replay must wake conn2 and stream immediately.
 	livePayload := []byte("LIVE_STREAM_CHUNK")
 	if _, err := hs.Write(livePayload); err != nil {
 		_ = conn2.Close()
 		t.Fatalf("live Write: %v", err)
 	}
-	tailWant := make([]byte, CacheSize+len(livePayload))
-	copy(tailWant, chunk1[oldest:])
-	copy(tailWant[len(chunk1)-int(oldest):], chunk2)
-	copy(tailWant[CacheSize:], livePayload)
-
-	tailGot := make([]byte, len(tailWant))
+	liveGot := make([]byte, len(livePayload))
 	_ = conn2.SetReadDeadline(time.Now().Add(2 * time.Second))
-	if _, err := io.ReadFull(br2, tailGot); err != nil {
+	if _, err := io.ReadFull(br2, liveGot); err != nil {
 		_ = conn2.Close()
-		t.Fatalf("read tail+live: %v", err)
+		t.Fatalf("read live write: %v", err)
 	}
 	_ = conn2.Close()
-	if !bytes.Equal(tailGot, tailWant) {
-		t.Fatal("evicted replay + live write payload mismatch")
+	if !bytes.Equal(liveGot, livePayload) {
+		t.Fatal("live write payload mismatch")
 	}
 	if firstCalled != 1 {
 		t.Fatalf("onFirstGET called %d times, want 1", firstCalled)

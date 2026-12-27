@@ -682,22 +682,35 @@ func TestServer_FullTransientHandshakeAndSetup(t *testing.T) {
 		t.Fatal("full TEARDOWN did not close audio, timing, and event sessions")
 	}
 
-	evMu.Lock()
-	defer evMu.Unlock()
+	// handleTeardown writes the 200 OK response before emitting EventStop, so
+	// poll briefly until the callback delivers all expected events.
+	deadline := time.Now().Add(time.Second)
 	var seenMeta, seenVol, seenStop bool
-	for _, e := range events {
-		if e.Type == EventMetadata && e.Metadata.Title == "Test Song" {
-			seenMeta = true
+	var snapshot []Event
+	for {
+		seenMeta, seenVol, seenStop = false, false, false
+		evMu.Lock()
+		for _, e := range events {
+			if e.Type == EventMetadata && e.Metadata.Title == "Test Song" {
+				seenMeta = true
+			}
+			if e.Type == EventVolume && e.Volume > 0.49 && e.Volume < 0.51 {
+				seenVol = true
+			}
+			if e.Type == EventStop {
+				seenStop = true
+			}
 		}
-		if e.Type == EventVolume && e.Volume > 0.49 && e.Volume < 0.51 {
-			seenVol = true
+		if seenMeta && seenVol && seenStop {
+			evMu.Unlock()
+			break
 		}
-		if e.Type == EventStop {
-			seenStop = true
+		snapshot = append(snapshot[:0], events...)
+		evMu.Unlock()
+		if time.Now().After(deadline) {
+			t.Fatalf("missing expected events: meta=%v vol=%v stop=%v all=%+v", seenMeta, seenVol, seenStop, snapshot)
 		}
-	}
-	if !seenMeta || !seenVol || !seenStop {
-		t.Fatalf("missing expected events: meta=%v vol=%v stop=%v all=%+v", seenMeta, seenVol, seenStop, events)
+		time.Sleep(5 * time.Millisecond)
 	}
 }
 
