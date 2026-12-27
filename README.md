@@ -238,3 +238,9 @@ Developer and contributor docs live in [docs/](docs/README.md):
 - [AirPlay 2 Spec & Notes](docs/airplay2.md) — dual mDNS, HAP pairing, FairPlay SAPv3, Type 103/96 audio, and live macOS/iOS findings (Bit 41 PTP, Bit 26 speaker icon split)
 - [Streaming Flow](docs/streaming-flow.md) — end-to-end pipeline, transcoding, 2 MiB HTTP cache, startup latency tuning (~4s → ~1.5s), and echo suppression
 - [Sonos S2 Spec](docs/sonos.md) — SSDP discovery, S2 gate, `ZoneGroupTopology`, UPnP SOAP, GENA eventing, and HTTP pull quirks
+
+## License & Maintenance
+
+This project is provided **as-is** under the [MIT License](LICENSE), without warranty or support commitments.
+
+It is published for reference and personal use and is **not accepting pull requests, issues, or feature requests**. If you want changes or additional features, please fork the repository and maintain your own version — [docs/](docs/README.md) is a good starting point.

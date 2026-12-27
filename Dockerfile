@@ -26,7 +26,8 @@ LABEL org.opencontainers.image.title="airsonos" \
       org.opencontainers.image.vendor="janthoe" \
       org.opencontainers.image.version="${VERSION}" \
       org.opencontainers.image.revision="${REVISION}" \
-      org.opencontainers.image.created="${CREATED}"
+      org.opencontainers.image.created="${CREATED}" \
+      org.opencontainers.image.licenses="MIT"
 
 RUN apk add --no-cache ffmpeg \
 	&& adduser -D -H -u 1000 airsonos \
