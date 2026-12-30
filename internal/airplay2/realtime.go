@@ -17,17 +17,23 @@ import (
 )
 
 const (
-	rtBufferFrames    = 2048
-	rtMaxPacket       = 4096
-	rtResendTimeoutMs = 150
-	rtWait            = 0
-	rtPlay            = 1
+	rtBufferFrames       = 2048
+	rtMaxPacket          = 4096
+	rtReorderGraceMs     = 20
+	rtResendTimeoutMs    = 80
+	rtMissingHoldMs      = 240
+	rtMaxHoldFrames      = 128
+	rtInitialPrebufferMs = 350
+	rtWait               = 0
+	rtPlay               = 1
 )
 
 type rtAudioFrame struct {
 	ready      bool
 	rtptime    uint32
+	missedAt   uint32
 	lastResend uint32
+	resendSent bool
 	data       []int16
 	len        int
 }
@@ -60,46 +66,58 @@ type RealtimeSession struct {
 	wg     sync.WaitGroup
 	wakeCh chan struct{}
 
-	mu            sync.Mutex
-	ab            [rtBufferFrames]rtAudioFrame
-	silencePCM    []int16
-	abWrite       uint16
-	abRead        uint16
-	firstSeqno    int32
-	state         int
-	pause         bool
-	silence       bool
-	httpReady     bool
-	httpDelay     int
-	httpFill      bool
-	silenceCnt    int
-	encoder       codec.StreamEncoder
-	headerWritten bool
-	encodeBuf     bytes.Buffer
-	decryptBuf    []byte
+	mu              sync.Mutex
+	ab              [rtBufferFrames]rtAudioFrame
+	silencePCM      []int16
+	abWrite         uint16
+	abRead          uint16
+	firstSeqno      int32
+	state           int
+	pause           bool
+	silence         bool
+	httpReady       bool
+	httpDelay       int
+	httpFill        bool
+	prebufferFrames int
+	playNotified    bool
+	hasAudio        bool
+	firstAudioAt    uint32
+	silenceCnt      int
+	encoder         codec.StreamEncoder
+	headerWritten   bool
+	encodeBuf       bytes.Buffer
+	decryptBuf      []byte
 
-	statRx           uint64
-	statDecryptFail  uint64
-	statDecodeFail   uint64
-	statDecoded      uint64
-	loggedFirst      bool
-	loggedDecryptErr bool
-	loggedDecodeErr  bool
+	statRx             uint64
+	statDecryptFail    uint64
+	statDecodeFail     uint64
+	statDecoded        uint64
+	statLateDrop       uint64
+	statMissingSilence uint64
+	statResendReq      uint64
+	statResentRx       uint64
+	loggedFirst        bool
+	loggedDecryptErr   bool
+	loggedDecodeErr    bool
 }
 
 type realtimePacketLog struct {
-	first      bool
-	firstLen   int
-	hasDecrypt bool
-	decryptErr string
-	decryptLen int
-	decodeErr  string
-	decodeLen  int
-	stats      bool
-	rx         uint64
-	decFail    uint64
-	decodeFail uint64
-	decoded    uint64
+	first       bool
+	firstLen    int
+	hasDecrypt  bool
+	decryptErr  string
+	decryptLen  int
+	decodeErr   string
+	decodeLen   int
+	stats       bool
+	rx          uint64
+	decFail     uint64
+	decodeFail  uint64
+	decoded     uint64
+	lateDrop    uint64
+	missSilence uint64
+	nacks       uint64
+	resent      uint64
 }
 
 // NewAudioSession constructs the AudioSession matching cfg.Type (103 buffered or 96 realtime).
@@ -189,6 +207,7 @@ func newRealtimeSession(cfg StreamConfig, bindSockets bool) (*RealtimeSession, e
 	s.nowMs = func() uint32 {
 		return uint32(time.Since(s.startTime).Milliseconds())
 	}
+	s.prebufferFrames = max(1, (rtInitialPrebufferMs*sampleRate)/(1000*spf))
 	if httpMs > 0 {
 		s.httpDelay = (httpMs * sampleRate) / (1000 * spf)
 	}
@@ -212,6 +231,8 @@ func newRealtimeSession(cfg StreamConfig, bindSockets bool) (*RealtimeSession, e
 			cancel()
 			return nil, fmt.Errorf("airplay2: bind realtime ctrl UDP: %w", err)
 		}
+		_ = s.udpData.SetReadBuffer(1 << 20)
+		_ = s.udpCtrl.SetReadBuffer(256 << 10)
 		enc, err := newStreamEncoder(s.codecName, s.blockSize)
 		if err != nil {
 			s.closeSockets()
@@ -266,6 +287,8 @@ func (s *RealtimeSession) Record() {
 	s.mu.Lock()
 	s.firstSeqno = -1
 	s.state = rtWait
+	s.hasAudio = false
+	s.firstAudioAt = 0
 	s.mu.Unlock()
 }
 
@@ -288,9 +311,15 @@ func (s *RealtimeSession) Flush(seqno uint16, _ uint32, silenceOnly bool) bool {
 	} else if s.state == rtPlay {
 		for i := range s.ab {
 			s.ab[i].ready = false
+			s.ab[i].missedAt = 0
+			s.ab[i].resendSent = false
+			s.ab[i].lastResend = 0
 		}
 		s.state = rtWait
 		s.silence = true
+		s.playNotified = false
+		s.hasAudio = false
+		s.firstAudioAt = 0
 		s.httpReady = false
 		s.abRead = s.abWrite + 1
 		s.encoder = nil
@@ -384,18 +413,18 @@ func (s *RealtimeSession) handleDataPacket(pkt []byte) {
 		}
 		seqno := binary.BigEndian.Uint16(pkt[6:8])
 		rtptime := binary.BigEndian.Uint32(pkt[8:12])
-		s.putPacket(seqno, rtptime, pkt[8:16], pkt[16:])
+		s.putPacket(seqno, rtptime, pkt[8:16], pkt[16:], true)
 	case 0x60: // Primary RTP audio
 		if len(pkt) < 12 {
 			return
 		}
 		seqno := binary.BigEndian.Uint16(pkt[2:4])
 		rtptime := binary.BigEndian.Uint32(pkt[4:8])
-		s.putPacket(seqno, rtptime, pkt[4:12], pkt[12:])
+		s.putPacket(seqno, rtptime, pkt[4:12], pkt[12:], false)
 	}
 }
 
-func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload []byte) {
+func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload []byte, isResent bool) {
 	var (
 		playPort    uint16
 		triggerPlay bool
@@ -404,6 +433,10 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 	)
 
 	s.mu.Lock()
+	now := s.nowMs()
+	if isResent {
+		s.statResentRx++
+	}
 	if s.firstSeqno != -1 {
 		if seqOrder(seqno, uint16(s.firstSeqno)) {
 			s.mu.Unlock()
@@ -418,6 +451,9 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 		s.abWrite = seqno - 1
 		s.abRead = s.abWrite + 1
 		s.silence = true
+		s.playNotified = false
+		s.hasAudio = false
+		s.firstAudioAt = 0
 		s.headerWritten = false
 		s.state = rtPlay
 		s.firstSeqno = -1
@@ -429,12 +465,22 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 	var slot *rtAudioFrame
 	if seqOrder(s.abWrite, seqno) {
 		for i := s.abWrite + 1; seqOrder(i, seqno); i++ {
-			s.ab[i%rtBufferFrames].ready = false
+			f := &s.ab[i%rtBufferFrames]
+			f.ready = false
+			f.missedAt = now
+			f.resendSent = false
+			f.lastResend = 0
 		}
 		slot = &s.ab[seqno%rtBufferFrames]
+		slot.ready = false
+		slot.missedAt = now
+		slot.resendSent = false
+		slot.lastResend = 0
 		s.abWrite = seqno
 	} else if !seqOrder(seqno, s.abRead) {
 		slot = &s.ab[seqno%rtBufferFrames]
+	} else {
+		s.statLateDrop++
 	}
 
 	if slot != nil && len(payload) > 0 && len(payload) <= rtMaxPacket {
@@ -483,6 +529,7 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 				s.statDecoded++
 				slot.len = outLen
 				slot.ready = true
+				slot.resendSent = false
 				slot.rtptime = rtptime
 				decodedSlot = true
 
@@ -493,10 +540,12 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 				}
 				if s.state == rtPlay && s.silence && !isSilence {
 					s.silence = false
+					s.hasAudio = true
+					s.firstAudioAt = now
+				}
+				if port, ok := s.maybeTriggerPlayLocked(now); ok {
 					triggerPlay = true
-					if s.http != nil {
-						playPort = s.http.Port()
-					}
+					playPort = port
 				}
 			} else {
 				s.statDecodeFail++
@@ -518,6 +567,10 @@ func (s *RealtimeSession) putPacket(seqno uint16, rtptime uint32, aad, payload [
 			logEv.decFail = s.statDecryptFail
 			logEv.decodeFail = s.statDecodeFail
 			logEv.decoded = s.statDecoded
+			logEv.lateDrop = s.statLateDrop
+			logEv.missSilence = s.statMissingSilence
+			logEv.nacks = s.statResendReq
+			logEv.resent = s.statResentRx
 		}
 	}
 	s.mu.Unlock()
@@ -546,8 +599,92 @@ func (s *RealtimeSession) logPacketEvents(ev realtimePacketLog) {
 		s.logger.Debug("airplay2 realtime decode failed", "err", ev.decodeErr, "plainLen", ev.decodeLen)
 	}
 	if ev.stats {
-		s.logger.Debug("airplay2 realtime stats", "rx", ev.rx, "decryptFail", ev.decFail, "decodeFail", ev.decodeFail, "decoded", ev.decoded)
+		s.logger.Debug("airplay2 realtime stats",
+			"rx", ev.rx,
+			"decryptFail", ev.decFail,
+			"decodeFail", ev.decodeFail,
+			"decoded", ev.decoded,
+			"lateDrop", ev.lateDrop,
+			"missSilence", ev.missSilence,
+			"nacks", ev.nacks,
+			"resent", ev.resent,
+		)
 	}
+}
+
+func (s *RealtimeSession) maybeTriggerPlayLocked(now uint32) (uint16, bool) {
+	if s.state != rtPlay || s.silence || s.playNotified || !s.hasAudio {
+		return 0, false
+	}
+	bufFill := int(int16(s.abWrite - s.abRead + 1))
+	if bufFill < s.prebufferFrames && now-s.firstAudioAt < rtInitialPrebufferMs {
+		return 0, false
+	}
+	s.playNotified = true
+	var playPort uint16
+	if s.http != nil {
+		playPort = s.http.Port()
+	}
+	return playPort, true
+}
+
+func (s *RealtimeSession) scanResendLocked(now uint32, bufFill int) {
+	step := bufFill / 64
+	if step < 1 {
+		step = 1
+	}
+	var firstMissing uint16
+	hasMissing := false
+	for i := 0; i < bufFill && !seqOrder(s.abWrite, s.abRead+uint16(i)); i += step {
+		seq := s.abRead + uint16(i)
+		f := &s.ab[seq%rtBufferFrames]
+		eligible := !f.ready && ((!f.resendSent && now-f.missedAt >= rtReorderGraceMs) || (f.resendSent && now-f.lastResend >= rtResendTimeoutMs))
+		if hasMissing && !eligible {
+			if !s.requestResendLocked(firstMissing, seq-1) {
+				break
+			}
+			hasMissing = false
+			i += step - 1
+		} else if eligible {
+			if !hasMissing {
+				firstMissing = seq
+				hasMissing = true
+			}
+			f.resendSent = true
+			f.lastResend = now
+		}
+	}
+	if hasMissing {
+		_ = s.requestResendLocked(firstMissing, s.abWrite)
+	}
+}
+
+func (s *RealtimeSession) checkPendingPlay() bool {
+	s.mu.Lock()
+	var (
+		playPort    uint16
+		triggerPlay bool
+	)
+	if s.state == rtPlay {
+		now := s.nowMs()
+		if !s.httpReady {
+			bufFill := int(int16(s.abWrite - s.abRead + 1))
+			if bufFill >= rtBufferFrames {
+				s.abRead = s.abWrite - (rtBufferFrames - 64)
+				bufFill = int(int16(s.abWrite - s.abRead + 1))
+			}
+			if bufFill > 0 {
+				s.scanResendLocked(now, bufFill)
+			}
+		}
+		playPort, triggerPlay = s.maybeTriggerPlayLocked(now)
+	}
+	s.mu.Unlock()
+
+	if triggerPlay && s.cfg.OnPlay != nil {
+		s.cfg.OnPlay(playPort)
+	}
+	return triggerPlay
 }
 
 func (s *RealtimeSession) getFrameLocked(now uint32) (pcm []int16, ok bool, paced bool) {
@@ -570,46 +707,22 @@ func (s *RealtimeSession) getFrameLocked(now uint32) (pcm []int16, ok bool, pace
 
 	curFrame := &s.ab[s.abRead%rtBufferFrames]
 
-	step := bufFill / 64
-	if step < 1 {
-		step = 1
-	}
-	var firstMissing uint16
-	hasMissing := false
-	for i := 0; seqOrder(s.abRead+uint16(i), s.abWrite); i += step {
-		seq := s.abRead + uint16(i)
-		f := &s.ab[seq%rtBufferFrames]
-		if hasMissing && (f.ready || now-f.lastResend <= rtResendTimeoutMs) {
-			if !s.requestResendLocked(firstMissing, seq-1) {
-				break
-			}
-			hasMissing = false
-			i += step - 1
-		} else if !f.ready && now-f.lastResend > rtResendTimeoutMs {
-			if !hasMissing {
-				firstMissing = seq
-				hasMissing = true
-			}
-			f.lastResend = now
-		}
-	}
-	if hasMissing && seqOrder(s.abRead, s.abWrite) {
-		_ = s.requestResendLocked(firstMissing, s.abWrite-1)
+	if bufFill > 0 {
+		s.scanResendLocked(now, bufFill)
 	}
 
-	if bufFill == 0 && !s.httpFill {
+	if bufFill <= 0 && !s.httpFill {
 		return nil, false, false
 	}
 
-	if bufFill == 0 {
-		curFrame.ready = false
-		clear(curFrame.data[:s.frameSize*2])
-		pcm = curFrame.data[:s.frameSize*2]
-		s.abWrite++
-		s.abRead++
-		return pcm, true, true
+	if bufFill <= 0 {
+		return s.silencePCM, true, true
 	}
 	if !curFrame.ready {
+		if bufFill < rtMaxHoldFrames && now-curFrame.missedAt < rtMissingHoldMs {
+			return nil, false, false
+		}
+		s.statMissingSilence++
 		clear(curFrame.data[:s.frameSize*2])
 		pcm = curFrame.data[:s.frameSize*2]
 	} else {
@@ -667,6 +780,7 @@ func (s *RealtimeSession) drainLoop() {
 		if s.ctx.Err() != nil {
 			return
 		}
+		s.checkPendingPlay()
 		encoded, waitDur, _ := s.drainStep(frameDur)
 		if len(encoded) > 0 && s.http != nil {
 			_, _ = s.http.Write(encoded)
@@ -697,6 +811,7 @@ func (s *RealtimeSession) requestResendLocked(first, last uint16) bool {
 	if dst == nil && s.onSendPacket == nil {
 		return true
 	}
+	s.statResendReq++
 	pkt := make([]byte, 8)
 	pkt[0] = 0x80
 	pkt[1] = 0x55 | 0x80

@@ -26,6 +26,7 @@ const (
 	topologyInterval   = 30 * time.Second
 	ipCheckInterval    = 30 * time.Second
 	pollInterval       = 500 * time.Millisecond
+	playStartGrace     = 8 * time.Second
 	genaSubTimeoutSec  = 120
 	volumeEchoWindow   = 1000 * time.Millisecond
 	defaultPresenceTTL = 120 * time.Second
@@ -89,9 +90,11 @@ type Device struct {
 	MasterUDN string
 	IsSlave   bool
 
-	State      string // STOPPED, PLAYING, PAUSED
-	RaopState  raop.EventType
-	ExpectStop bool
+	State         string // STOPPED, PLAYING, PAUSED
+	RaopState     raop.EventType
+	ExpectStop    bool
+	PlayEpoch     uint64
+	PlayStartedAt time.Time
 
 	Volume        float64
 	VolumeStampRx time.Time
@@ -695,6 +698,8 @@ func (m *Manager) HandleRAOPEvent(udn string, ev raop.Event) {
 		dev.State = "PLAYING"
 		dev.RaopState = raop.EventPlay
 		dev.ExpectStop = false
+		dev.PlayEpoch++
+		dev.PlayStartedAt = m.now()
 		dev.mu.Unlock()
 
 		ext, proto := codecStreamAttrs(codecSpec)
@@ -722,6 +727,8 @@ func (m *Manager) HandleRAOPEvent(udn string, ev raop.Event) {
 		if shouldStop {
 			dev.ExpectStop = true
 		}
+		dev.PlayEpoch++
+		dev.PlayStartedAt = time.Time{}
 		avtSvc := dev.Info.AVTransport
 		queue := dev.Queue
 		dev.mu.Unlock()
@@ -884,14 +891,26 @@ func (m *Manager) HandleTransportState(udn, transportState string) (raopStopped 
 	}
 
 	var notifyAction string
+	now := m.now()
 	dev.mu.Lock()
 	if !dev.Running || dev.Leaving {
 		dev.mu.Unlock()
 		return false
 	}
+	devName := dev.Name
 
 	switch transportState {
 	case "STOPPED", "NO_MEDIA_PRESENT":
+		if !dev.PlayStartedAt.IsZero() {
+			elapsed := now.Sub(dev.PlayStartedAt)
+			if elapsed >= 0 && elapsed < playStartGrace {
+				dev.mu.Unlock()
+				m.logger.Debug("Ignoring transient Sonos stop during startup grace window",
+					"device", devName, "state", transportState, "elapsed", elapsed)
+				return false
+			}
+		}
+		dev.PlayStartedAt = time.Time{}
 		if dev.State != "STOPPED" {
 			if dev.RaopState == raop.EventPlay && !dev.ExpectStop {
 				notifyAction = "stop"
@@ -902,6 +921,7 @@ func (m *Manager) HandleTransportState(udn, transportState string) (raopStopped 
 			dev.ExpectStop = false
 		}
 	case "PLAYING":
+		dev.PlayStartedAt = time.Time{}
 		if dev.State != "PLAYING" {
 			dev.State = "PLAYING"
 			if dev.RaopState != raop.EventPlay {
@@ -910,6 +930,7 @@ func (m *Manager) HandleTransportState(udn, transportState string) (raopStopped 
 			}
 		}
 	case "PAUSED_PLAYBACK":
+		dev.PlayStartedAt = time.Time{}
 		if dev.State != "PAUSED" {
 			dev.State = "PAUSED"
 			if dev.RaopState == raop.EventPlay {
@@ -921,6 +942,10 @@ func (m *Manager) HandleTransportState(udn, transportState string) (raopStopped 
 	spk := dev.Speaker
 	dev.mu.Unlock()
 
+	if notifyAction != "" {
+		m.logger.Info("Sonos transport state changed; notifying AirPlay",
+			"device", devName, "state", transportState, "action", notifyAction)
+	}
 	if spk != nil {
 		switch notifyAction {
 		case "stop":
@@ -1061,6 +1086,7 @@ func (m *Manager) startDevicePoller(dev *Device) {
 			active := dev.Running && !dev.Leaving && !dev.IsSlave
 			inFlight := dev.Queue != nil && dev.Queue.InFlight()
 			idle := dev.State == "STOPPED" && dev.RaopState != raop.EventPlay
+			epoch := dev.PlayEpoch
 			avtSvc := dev.Info.AVTransport
 			udn := dev.Info.UDN
 			dev.mu.Unlock()
@@ -1080,7 +1106,11 @@ func (m *Manager) startDevicePoller(dev *Device) {
 			}
 			dev.mu.Lock()
 			dev.ErrorCount = 0
+			stale := dev.PlayEpoch != epoch || (dev.Queue != nil && dev.Queue.InFlight())
 			dev.mu.Unlock()
+			if stale {
+				continue
+			}
 			m.HandleTransportState(udn, trState)
 
 			ticks++

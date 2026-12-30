@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -24,10 +26,11 @@ type mockSOAP struct {
 		url string
 		vol int
 	}
-	zoneXML   string
-	zoneErr   error
-	playCount int
-	stopCount int
+	zoneXML            string
+	zoneErr            error
+	playCount          int
+	stopCount          int
+	onGetTransportInfo func(ctx context.Context) (string, error)
 }
 
 func newMockSOAP() *mockSOAP {
@@ -52,7 +55,13 @@ func (s *mockSOAP) Stop(context.Context, sonos.ServiceInfo) error {
 	return nil
 }
 
-func (s *mockSOAP) GetTransportInfo(context.Context, sonos.ServiceInfo) (string, error) {
+func (s *mockSOAP) GetTransportInfo(ctx context.Context, _ sonos.ServiceInfo) (string, error) {
+	s.mu.Lock()
+	fn := s.onGetTransportInfo
+	s.mu.Unlock()
+	if fn != nil {
+		return fn(ctx)
+	}
 	return "STOPPED", nil
 }
 
@@ -478,4 +487,401 @@ func TestManager_DualStackProtocolSelectionAndEventAdapter(t *testing.T) {
 		t.Fatalf("CurrentVolume = %v, want 0.4", v)
 	}
 	h.Close()
+}
+
+func TestManager_PlayStartGraceAndConfirm(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var clockMu sync.Mutex
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	soap := newMockSOAP()
+	soap.zoneXML = `<ZoneGroups>
+		<ZoneGroup Coordinator="RINCON_OFFICE"><ZoneGroupMember UUID="RINCON_OFFICE" ZoneName="Office"/></ZoneGroup>
+	</ZoneGroups>`
+	factory := newMockSpeakerFactory()
+	cfg := config.Default()
+	m, err := NewManager(Options{
+		Config:         cfg,
+		HostIP:         net.ParseIP("127.0.0.1"),
+		SOAP:           soap,
+		SpeakerFactory: factory,
+		Now:            clock,
+		DisableNetwork: true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer m.Stop()
+
+	office := makeSonosInfo("RINCON_OFFICE", "Office", "192.168.86.250")
+	if err := m.AddOrUpdateDevice(context.Background(), office); err != nil {
+		t.Fatalf("Add Office: %v", err)
+	}
+	spk := factory.byName["Office+"]
+	dev := m.getDevice(office.UDN)
+
+	// Start playback -> sets PlayStartedAt and bumps PlayEpoch.
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8001})
+	dev.mu.Lock()
+	epoch1 := dev.PlayEpoch
+	dev.mu.Unlock()
+	if epoch1 == 0 {
+		t.Fatal("expected PlayEpoch to increment on EventPlay")
+	}
+
+	// STOPPED and NO_MEDIA_PRESENT within playStartGrace must be ignored.
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); stopped || spk.stops.Load() != 0 {
+		t.Fatalf("STOPPED within grace must not notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+	advance(playStartGrace - time.Millisecond)
+	if stopped := m.HandleTransportState(office.UDN, "NO_MEDIA_PRESENT"); stopped || spk.stops.Load() != 0 {
+		t.Fatalf("NO_MEDIA_PRESENT within grace must not notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+
+	// PLAYING clears PlayStartedAt so a subsequent STOPPED notifies immediately.
+	m.HandleTransportState(office.UDN, "PLAYING")
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); !stopped || spk.stops.Load() != 1 {
+		t.Fatalf("STOPPED after PLAYING must notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+
+	// If PLAYING never arrives, STOPPED once playStartGrace elapses notifies stop.
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8002})
+	dev.mu.Lock()
+	epoch2 := dev.PlayEpoch
+	dev.mu.Unlock()
+	if epoch2 <= epoch1 {
+		t.Fatalf("expected PlayEpoch to advance on second EventPlay (%d <= %d)", epoch2, epoch1)
+	}
+	advance(playStartGrace)
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); !stopped || spk.stops.Load() != 2 {
+		t.Fatalf("STOPPED after grace timeout must notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+
+	// EventStop clears PlayStartedAt and increments PlayEpoch.
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8003})
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventStop})
+	dev.mu.Lock()
+	epoch3 := dev.PlayEpoch
+	started := dev.PlayStartedAt
+	dev.mu.Unlock()
+	if epoch3 <= epoch2 || !started.IsZero() {
+		t.Fatalf("expected EventStop to bump PlayEpoch (%d > %d) and clear PlayStartedAt (%v)", epoch3, epoch2, started)
+	}
+}
+
+func TestManager_HandleTransportState_ConcurrentGraceRace(t *testing.T) {
+	soap := newMockSOAP()
+	soap.zoneXML = `<ZoneGroups>
+		<ZoneGroup Coordinator="RINCON_OFFICE"><ZoneGroupMember UUID="RINCON_OFFICE" ZoneName="Office"/></ZoneGroup>
+	</ZoneGroups>`
+	factory := newMockSpeakerFactory()
+	dbgLogger := slog.New(slog.NewTextHandler(io.Discard, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	m, err := NewManager(Options{
+		Config:         config.Default(),
+		HostIP:         net.ParseIP("127.0.0.1"),
+		Logger:         dbgLogger,
+		SOAP:           soap,
+		SpeakerFactory: factory,
+		DisableNetwork: true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer m.Stop()
+
+	office := makeSonosInfo("RINCON_OFFICE", "Office", "192.168.86.250")
+	if err := m.AddOrUpdateDevice(context.Background(), office); err != nil {
+		t.Fatalf("Add Office: %v", err)
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() {
+		defer wg.Done()
+		evTypes := []raop.EventType{raop.EventPlay, raop.EventPause, raop.EventFlush, raop.EventStop}
+		for i := 0; i < 200; i++ {
+			m.HandleRAOPEvent(office.UDN, raop.Event{Type: evTypes[i%len(evTypes)], HTTPPort: 8001})
+		}
+	}()
+	go func() {
+		defer wg.Done()
+		states := []string{"STOPPED", "NO_MEDIA_PRESENT", "PLAYING", "PAUSED_PLAYBACK"}
+		for i := 0; i < 200; i++ {
+			m.HandleTransportState(office.UDN, states[i%len(states)])
+		}
+	}()
+	wg.Wait()
+}
+
+func TestManager_PollerDropsStalePollOnPlayEpochAndInFlight(t *testing.T) {
+	t.Run("PlayEpochMismatch", func(t *testing.T) {
+		entered1 := make(chan struct{})
+		entered2 := make(chan struct{})
+		release := make(chan struct{})
+		var calls atomic.Int32
+
+		soap := newMockSOAP()
+		soap.zoneXML = `<ZoneGroups>
+			<ZoneGroup Coordinator="RINCON_OFFICE"><ZoneGroupMember UUID="RINCON_OFFICE" ZoneName="Office"/></ZoneGroup>
+		</ZoneGroups>`
+		soap.onGetTransportInfo = func(ctx context.Context) (string, error) {
+			switch calls.Add(1) {
+			case 1:
+				close(entered1)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				return "STOPPED", nil
+			case 2:
+				close(entered2)
+			}
+			return "PLAYING", nil
+		}
+
+		factory := newMockSpeakerFactory()
+		m, err := NewManager(Options{
+			Config:         config.Default(),
+			HostIP:         net.ParseIP("127.0.0.1"),
+			SOAP:           soap,
+			SpeakerFactory: factory,
+			DisableNetwork: true,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		if err := m.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer m.Stop()
+
+		office := makeSonosInfo("RINCON_OFFICE", "Office", "192.168.86.250")
+		if err := m.AddOrUpdateDevice(context.Background(), office); err != nil {
+			t.Fatalf("Add Office: %v", err)
+		}
+		dev := m.getDevice(office.UDN)
+		spk := factory.byName["Office+"]
+
+		m.startDevicePoller(dev)
+		m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8001})
+		// Clear PlayStartedAt so playStartGrace cannot mask a stale STOPPED poll.
+		m.HandleTransportState(office.UDN, "PLAYING")
+
+		select {
+		case <-entered1:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for poll #1 to enter GetTransportInfo")
+		}
+
+		// Advance PlayEpoch while poll #1 is blocked, drain the queue, and clear PlayStartedAt again.
+		m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventFlush})
+		m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8002})
+		deadline := time.Now().Add(2 * time.Second)
+		for time.Now().Before(deadline) && dev.Queue.InFlight() {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if dev.Queue.InFlight() {
+			t.Fatal("expected action queue to drain before releasing stale poll")
+		}
+		m.HandleTransportState(office.UDN, "PLAYING")
+
+		close(release)
+		select {
+		case <-entered2:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for poll #2 after releasing stale poll #1")
+		}
+
+		if spk.stops.Load() != 0 {
+			t.Fatalf("stale STOPPED poll must not notify AirPlay stop, got %d", spk.stops.Load())
+		}
+		dev.mu.Lock()
+		state := dev.State
+		dev.mu.Unlock()
+		if state != "PLAYING" {
+			t.Fatalf("expected dev.State=PLAYING after stale poll dropped, got %q", state)
+		}
+	})
+
+	t.Run("QueueInFlight", func(t *testing.T) {
+		entered1 := make(chan struct{})
+		entered2 := make(chan struct{})
+		release := make(chan struct{})
+		returned := make(chan struct{})
+		blockQ := make(chan struct{})
+		var calls atomic.Int32
+
+		soap := newMockSOAP()
+		soap.zoneXML = `<ZoneGroups>
+			<ZoneGroup Coordinator="RINCON_OFFICE"><ZoneGroupMember UUID="RINCON_OFFICE" ZoneName="Office"/></ZoneGroup>
+		</ZoneGroups>`
+		soap.onGetTransportInfo = func(ctx context.Context) (string, error) {
+			switch calls.Add(1) {
+			case 1:
+				close(entered1)
+				select {
+				case <-release:
+				case <-ctx.Done():
+					return "", ctx.Err()
+				}
+				close(returned)
+				return "STOPPED", nil
+			case 2:
+				close(entered2)
+			}
+			return "PLAYING", nil
+		}
+
+		factory := newMockSpeakerFactory()
+		m, err := NewManager(Options{
+			Config:         config.Default(),
+			HostIP:         net.ParseIP("127.0.0.1"),
+			SOAP:           soap,
+			SpeakerFactory: factory,
+			DisableNetwork: true,
+		})
+		if err != nil {
+			t.Fatalf("NewManager: %v", err)
+		}
+		if err := m.Start(context.Background()); err != nil {
+			t.Fatalf("Start: %v", err)
+		}
+		defer m.Stop()
+
+		office := makeSonosInfo("RINCON_OFFICE", "Office", "192.168.86.250")
+		if err := m.AddOrUpdateDevice(context.Background(), office); err != nil {
+			t.Fatalf("Add Office: %v", err)
+		}
+		dev := m.getDevice(office.UDN)
+		spk := factory.byName["Office+"]
+
+		m.startDevicePoller(dev)
+		m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8001})
+		m.HandleTransportState(office.UDN, "PLAYING") // disable playStartGrace
+
+		select {
+		case <-entered1:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for poll #1 to enter GetTransportInfo")
+		}
+
+		// Keep PlayEpoch unchanged, but hold an action in-flight on dev.Queue while poll #1 returns.
+		qStarted := make(chan struct{})
+		dev.Queue.Enqueue(func(ctx context.Context) error {
+			close(qStarted)
+			select {
+			case <-blockQ:
+			case <-ctx.Done():
+			}
+			return nil
+		})
+		select {
+		case <-qStarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for queued action to start")
+		}
+
+		close(release)
+		select {
+		case <-returned:
+		case <-time.After(2 * time.Second):
+			t.Fatal("timed out waiting for poll #1 to return")
+		}
+		time.Sleep(20 * time.Millisecond)
+		close(blockQ)
+
+		select {
+		case <-entered2:
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for poll #2 after releasing in-flight action")
+		}
+
+		if spk.stops.Load() != 0 {
+			t.Fatalf("stale STOPPED poll during Queue.InFlight must not notify stop, got %d", spk.stops.Load())
+		}
+		dev.mu.Lock()
+		state := dev.State
+		dev.mu.Unlock()
+		if state != "PLAYING" {
+			t.Fatalf("expected dev.State=PLAYING after in-flight poll dropped, got %q", state)
+		}
+	})
+}
+
+func TestManager_GraceInteractionWithEventPauseAndPausedPlayback(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	var clockMu sync.Mutex
+	clock := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	soap := newMockSOAP()
+	soap.zoneXML = `<ZoneGroups>
+		<ZoneGroup Coordinator="RINCON_OFFICE"><ZoneGroupMember UUID="RINCON_OFFICE" ZoneName="Office"/></ZoneGroup>
+	</ZoneGroups>`
+	factory := newMockSpeakerFactory()
+	m, err := NewManager(Options{
+		Config:         config.Default(),
+		HostIP:         net.ParseIP("127.0.0.1"),
+		SOAP:           soap,
+		SpeakerFactory: factory,
+		Now:            clock,
+		DisableNetwork: true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager: %v", err)
+	}
+	defer m.Stop()
+
+	office := makeSonosInfo("RINCON_OFFICE", "Office", "192.168.86.250")
+	if err := m.AddOrUpdateDevice(context.Background(), office); err != nil {
+		t.Fatalf("Add Office: %v", err)
+	}
+	dev := m.getDevice(office.UDN)
+	spk := factory.byName["Office+"]
+
+	// (a) EventPlay -> EventPause -> STOPPED both inside and after playStartGrace never notifies stop.
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8001})
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPause})
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); stopped || spk.stops.Load() != 0 {
+		t.Fatalf("STOPPED after EventPause inside grace must not notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+	advance(playStartGrace + time.Second)
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); stopped || spk.stops.Load() != 0 {
+		t.Fatalf("STOPPED after EventPause past grace must not notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
+
+	// (b) EventPlay -> PAUSED_PLAYBACK inside playStartGrace notifies pause once and clears PlayStartedAt.
+	m.HandleRAOPEvent(office.UDN, raop.Event{Type: raop.EventPlay, HTTPPort: 8002})
+	m.HandleTransportState(office.UDN, "PAUSED_PLAYBACK")
+	if spk.pauses.Load() != 1 {
+		t.Fatalf("expected NotifyPause once on PAUSED_PLAYBACK, got %d", spk.pauses.Load())
+	}
+	dev.mu.Lock()
+	started := dev.PlayStartedAt
+	dev.mu.Unlock()
+	if !started.IsZero() {
+		t.Fatalf("expected PAUSED_PLAYBACK to clear PlayStartedAt, got %v", started)
+	}
+	if stopped := m.HandleTransportState(office.UDN, "STOPPED"); stopped || spk.stops.Load() != 0 {
+		t.Fatalf("STOPPED after PAUSED_PLAYBACK must not notify stop (stopped=%v count=%d)", stopped, spk.stops.Load())
+	}
 }

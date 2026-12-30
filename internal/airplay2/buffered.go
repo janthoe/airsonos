@@ -54,13 +54,19 @@ type BufferedSession struct {
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
 
+	flushMu sync.Mutex
+
 	mu             sync.Mutex
 	notEmpty       *sync.Cond
 	notFull        *sync.Cond
+	encodeDone     *sync.Cond
 	queue          []bufferedPacket
 	rate           float64
 	streamGen      uint64
 	playNotified   bool
+	flushing       bool
+	inEncode       bool
+	resetPace      bool
 	closed         bool
 	activeDataConn net.Conn
 
@@ -146,6 +152,7 @@ func newBufferedSession(cfg StreamConfig, bindNetwork bool) (*BufferedSession, e
 	}
 	s.notEmpty = sync.NewCond(&s.mu)
 	s.notFull = sync.NewCond(&s.mu)
+	s.encodeDone = sync.NewCond(&s.mu)
 
 	enc, err := newStreamEncoder(s.codecName, s.blockSize)
 	if err != nil {
@@ -234,18 +241,84 @@ func (s *BufferedSession) AudioBufferSize() uint32 {
 // Record marks the session ready to play and starts pacing if rate is still 0.
 func (s *BufferedSession) Record() {
 	s.mu.Lock()
-	if s.rate == 0 {
-		s.rate = 1
-	}
-	s.notEmpty.Broadcast()
+	paused := s.rate == 0
 	s.mu.Unlock()
+	if paused {
+		s.SetRateAnchorTime(1, 0, 0, 0)
+	}
 }
 
 // SetRateAnchorTime updates playback rate (0 = paused, >0 = playing) and wakes the pacer.
+// When resuming after a pause in flush mode with an already-notified stream, it holds flushing
+// across decoder reset, encoder/header reset, and HTTP cache reset so Sonos reconnects cleanly
+// without dropping resume frames.
 func (s *BufferedSession) SetRateAnchorTime(rate float64, _ uint32, _, _ uint64) {
+	if rate == 0 {
+		s.mu.Lock()
+		s.rate = 0
+		s.resetPace = true
+		s.notEmpty.Broadcast()
+		s.mu.Unlock()
+		return
+	}
+
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
-	s.rate = rate
+	if s.closed {
+		s.mu.Unlock()
+		return
+	}
+	needReinit := s.rate == 0 && s.playNotified && s.cfg.Flush && s.http != nil
+	if !needReinit {
+		s.rate = rate
+		s.notEmpty.Broadcast()
+		s.mu.Unlock()
+		return
+	}
+	// Keep s.rate paused and s.flushing set atomically until reset completes so no
+	// resume packets can be popped and wiped by ResetCache.
+	s.rate = 0
+	s.flushing = true
+	s.streamGen++
+	s.mu.Unlock()
+
+	if s.aacDec != nil {
+		_ = s.aacDec.Reset()
+	}
+
+	s.mu.Lock()
+	for s.inEncode && !s.closed {
+		s.encodeDone.Wait()
+	}
+	if s.closed {
+		s.flushing = false
+		s.notEmpty.Broadcast()
+		s.notFull.Broadcast()
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+
+	s.encMu.Lock()
+	s.headerWritten = false
+	if enc, err := newStreamEncoder(s.codecName, s.blockSize); err == nil {
+		s.encoder = enc
+	}
+	s.encMu.Unlock()
+
+	s.http.ResetCache()
+
+	s.mu.Lock()
+	if !s.closed {
+		s.playNotified = false
+		s.streamGen++
+		s.rate = rate
+	}
+	s.flushing = false
 	s.notEmpty.Broadcast()
+	s.notFull.Broadcast()
 	s.mu.Unlock()
 }
 
@@ -257,6 +330,9 @@ func (s *BufferedSession) Flush(seqno uint16, _ uint32, silenceOnly bool) bool {
 // FlushBuffered drops queued packets earlier than untilSeq (wrap-safe), resets the
 // AAC decoder subprocess cleanly outside locks, and resets the HTTP stream cache when !silenceOnly.
 func (s *BufferedSession) FlushBuffered(untilSeq uint16, _ uint32, silenceOnly bool) bool {
+	s.flushMu.Lock()
+	defer s.flushMu.Unlock()
+
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -269,11 +345,28 @@ func (s *BufferedSession) FlushBuffered(untilSeq uint16, _ uint32, silenceOnly b
 		}
 	}
 	s.queue = kept
+	s.flushing = true
 	if !silenceOnly {
-		s.playNotified = false
 		s.streamGen++
 	}
 	s.notFull.Broadcast()
+	s.mu.Unlock()
+
+	if s.aacDec != nil {
+		_ = s.aacDec.Reset()
+	}
+
+	s.mu.Lock()
+	for s.inEncode && !s.closed {
+		s.encodeDone.Wait()
+	}
+	if s.closed {
+		s.flushing = false
+		s.notEmpty.Broadcast()
+		s.notFull.Broadcast()
+		s.mu.Unlock()
+		return false
+	}
 	s.mu.Unlock()
 
 	if !silenceOnly {
@@ -283,14 +376,26 @@ func (s *BufferedSession) FlushBuffered(untilSeq uint16, _ uint32, silenceOnly b
 			s.encoder = enc
 		}
 		s.encMu.Unlock()
+		if s.http != nil {
+			s.http.ResetCache()
+		}
 	}
 
-	if s.aacDec != nil {
-		_ = s.aacDec.Reset()
+	s.mu.Lock()
+	if s.closed {
+		s.flushing = false
+		s.notEmpty.Broadcast()
+		s.notFull.Broadcast()
+		s.mu.Unlock()
+		return false
 	}
-	if !silenceOnly && s.http != nil {
-		s.http.ResetCache()
+	if !silenceOnly {
+		s.playNotified = false
 	}
+	s.flushing = false
+	s.notEmpty.Broadcast()
+	s.notFull.Broadcast()
+	s.mu.Unlock()
 	return true
 }
 
@@ -310,6 +415,7 @@ func (s *BufferedSession) Close() {
 	s.activeDataConn = nil
 	s.notEmpty.Broadcast()
 	s.notFull.Broadcast()
+	s.encodeDone.Broadcast()
 	s.mu.Unlock()
 
 	s.cancel()
@@ -445,22 +551,24 @@ func (s *BufferedSession) enqueuePacket(seqno uint16, rtptime uint32, payload []
 	return true
 }
 
-func (s *BufferedSession) popPacket() (bufferedPacket, uint64, bool) {
+func (s *BufferedSession) popPacket() (bufferedPacket, uint64, bool, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for !s.closed && (s.rate == 0 || len(s.queue) == 0) {
+	for !s.closed && (s.flushing || s.rate == 0 || len(s.queue) == 0) {
 		s.notEmpty.Wait()
 	}
 	if s.closed {
-		return bufferedPacket{}, 0, false
+		return bufferedPacket{}, 0, false, false
 	}
 	pkt := s.queue[0]
 	copy(s.queue, s.queue[1:])
 	s.queue[len(s.queue)-1] = bufferedPacket{}
 	s.queue = s.queue[:len(s.queue)-1]
 	gen := s.streamGen
+	resetPace := s.resetPace
+	s.resetPace = false
 	s.notFull.Signal()
-	return pkt, gen, true
+	return pkt, gen, resetPace, true
 }
 
 func (s *BufferedSession) frameDuration() time.Duration {
@@ -469,8 +577,10 @@ func (s *BufferedSession) frameDuration() time.Duration {
 
 func (s *BufferedSession) paceFrame(nextPace time.Time, frameDur time.Duration) (time.Time, bool) {
 	now := time.Now()
-	if nextPace.IsZero() || now.Sub(nextPace) > 4*frameDur {
+	if nextPace.IsZero() {
 		nextPace = now.Add(frameDur)
+	} else if now.Sub(nextPace) > initialBufferedBurst {
+		nextPace = now.Add(-initialBufferedBurst + frameDur)
 	} else {
 		nextPace = nextPace.Add(frameDur)
 	}
@@ -497,7 +607,7 @@ func (s *BufferedSession) aacFeedLoop() {
 	)
 
 	for {
-		pkt, gen, ok := s.popPacket()
+		pkt, gen, resetPace, ok := s.popPacket()
 		if !ok {
 			return
 		}
@@ -505,6 +615,8 @@ func (s *BufferedSession) aacFeedLoop() {
 			genInit = true
 			lastGen = gen
 			burstRem = initialBufferedBurst
+			nextPace = time.Time{}
+		} else if resetPace {
 			nextPace = time.Time{}
 		}
 		if err := s.aacDec.WriteFrame(pkt.payload); err != nil {
@@ -551,7 +663,7 @@ func (s *BufferedSession) directDrainLoop() {
 	)
 
 	for {
-		pkt, gen, ok := s.popPacket()
+		pkt, gen, resetPace, ok := s.popPacket()
 		if !ok {
 			return
 		}
@@ -559,6 +671,8 @@ func (s *BufferedSession) directDrainLoop() {
 			genInit = true
 			lastGen = gen
 			burstRem = initialBufferedBurst
+			nextPace = time.Time{}
+		} else if resetPace {
 			nextPace = time.Time{}
 		}
 
@@ -609,6 +723,10 @@ func (s *BufferedSession) encodeAndWritePCM(pcm []int16) {
 		playPort    uint16
 	)
 	s.mu.Lock()
+	if s.closed || s.flushing {
+		s.mu.Unlock()
+		return
+	}
 	if !s.playNotified && !silent {
 		s.playNotified = true
 		triggerPlay = true
@@ -620,6 +738,8 @@ func (s *BufferedSession) encodeAndWritePCM(pcm []int16) {
 		s.mu.Unlock()
 		return
 	}
+	s.inEncode = true
+	gen := s.streamGen
 	s.mu.Unlock()
 
 	s.encMu.Lock()
@@ -637,6 +757,15 @@ func (s *BufferedSession) encodeAndWritePCM(pcm []int16) {
 	if len(encoded) > 0 && s.http != nil {
 		_, _ = s.http.Write(encoded)
 	}
+
+	s.mu.Lock()
+	s.inEncode = false
+	if s.closed || s.flushing || s.streamGen != gen {
+		triggerPlay = false
+	}
+	s.encodeDone.Broadcast()
+	s.mu.Unlock()
+
 	if triggerPlay {
 		s.logger.Debug("airplay2 buffered triggering Sonos play", "httpPort", playPort, "pcmSamples", len(pcm))
 		if s.cfg.OnPlay != nil {

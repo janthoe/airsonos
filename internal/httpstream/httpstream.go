@@ -245,6 +245,14 @@ func (s *Stream) serveConn(conn net.Conn) {
 	sendPartial := hasRange && total > 0
 	s.mu.Unlock()
 
+	s.logger.Debug("httpstream GET connected",
+		"peer", conn.RemoteAddr(),
+		"range", hasRange,
+		"reqOffset", reqOffset,
+		"cursor", cursor,
+		"total", total,
+	)
+
 	if firstGET && s.onFirstGET != nil {
 		s.onFirstGET()
 	}
@@ -257,12 +265,20 @@ func (s *Stream) serveConn(conn net.Conn) {
 
 	hdr := formatHTTPResponseHeaders(sendPartial, cursor, total, s.mimeType)
 	if _, err := conn.Write([]byte(hdr)); err != nil {
+		s.logger.Debug("httpstream response header write failed", "peer", conn.RemoteAddr(), "err", err)
 		return
 	}
 
 	buf := make([]byte, httpSendChunk)
 	for {
-		n, nextCursor, ok := s.readChunk(cursor, mySeq, buf)
+		n, nextCursor, skipped, ok := s.readChunk(cursor, mySeq, buf)
+		if skipped > 0 {
+			s.logger.Warn("httpstream buffer overrun; skipped bytes",
+				"peer", conn.RemoteAddr(),
+				"skipped", skipped,
+				"cursor", nextCursor-uint64(n),
+			)
+		}
 		if !ok {
 			return
 		}
@@ -271,31 +287,34 @@ func (s *Stream) serveConn(conn net.Conn) {
 			written, err := conn.Write(buf[:n])
 			telemetry.AddStreamBytesSent(written)
 			if err != nil {
+				s.logger.Debug("httpstream consumer disconnected", "peer", conn.RemoteAddr(), "cursor", cursor, "err", err)
 				return
 			}
 		}
 	}
 }
 
-func (s *Stream) readChunk(cursor uint64, seq uint64, dst []byte) (int, uint64, bool) {
+func (s *Stream) readChunk(cursor uint64, seq uint64, dst []byte) (int, uint64, uint64, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
 	for cursor >= s.total {
 		if s.closed || s.activeSeq != seq {
-			return 0, cursor, false
+			return 0, cursor, 0, false
 		}
 		s.cond.Wait()
 	}
 	if s.closed || s.activeSeq != seq {
-		return 0, cursor, false
+		return 0, cursor, 0, false
 	}
 
+	var skipped uint64
 	capLen := uint64(len(s.cache))
 	if s.total > capLen {
 		oldest := s.total - capLen
 		if cursor < oldest {
 			// Slow HTTP reader fell behind >2 MiB cache; advance to oldest available byte.
+			skipped = oldest - cursor
 			cursor = oldest
 			telemetry.IncStreamBufferOverrun()
 		}
@@ -314,7 +333,7 @@ func (s *Stream) readChunk(cursor uint64, seq uint64, dst []byte) (int, uint64, 
 	if first < int(avail) {
 		copy(dst[first:], s.cache[0:int(avail)-first])
 	}
-	return int(avail), cursor + avail, true
+	return int(avail), cursor + avail, skipped, true
 }
 
 // resolveStreamCursor computes the starting byte offset for a GET request.

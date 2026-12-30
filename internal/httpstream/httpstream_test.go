@@ -232,3 +232,110 @@ func readHTTPRespHeader(br *bufio.Reader) (string, map[string]string, error) {
 	}
 	return strings.TrimSpace(status), hdrs, nil
 }
+
+func TestHTTPStream_SlowReaderBufferOverrun(t *testing.T) {
+	t.Run("DeterministicReadChunkOverrun", func(t *testing.T) {
+		hs, err := New(net.ParseIP("127.0.0.1"), "audio/wav", nil, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer hs.Close()
+
+		const overrun = 64 * 1024
+		filler := bytes.Repeat([]byte("X"), CacheSize)
+		tail := bytes.Repeat([]byte("Y"), overrun)
+		if _, err := hs.Write(filler); err != nil {
+			t.Fatalf("Write filler: %v", err)
+		}
+		if _, err := hs.Write(tail); err != nil {
+			t.Fatalf("Write tail: %v", err)
+		}
+
+		dst := make([]byte, httpSendChunk)
+		n, nextCursor, skipped, ok := hs.readChunk(0, hs.activeSeq, dst)
+		if !ok {
+			t.Fatal("readChunk returned ok=false")
+		}
+		if skipped != overrun {
+			t.Fatalf("skipped=%d, want %d", skipped, overrun)
+		}
+		if nextCursor != overrun+uint64(n) {
+			t.Fatalf("nextCursor=%d, want %d", nextCursor, overrun+uint64(n))
+		}
+		if !bytes.Equal(dst[:n], bytes.Repeat([]byte("X"), n)) {
+			t.Fatal("readChunk bytes at oldest boundary mismatch")
+		}
+	})
+
+	t.Run("LiveSlowReaderNonBlockingWrite", func(t *testing.T) {
+		hs, err := New(net.ParseIP("127.0.0.1"), "audio/wav", nil, nil)
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer hs.Close()
+
+		addr := fmt.Sprintf("127.0.0.1:%d", hs.Port())
+		conn, err := net.DialTimeout("tcp4", addr, 2*time.Second)
+		if err != nil {
+			t.Fatalf("dial GET: %v", err)
+		}
+		defer conn.Close()
+		_ = conn.SetDeadline(time.Now().Add(5 * time.Second))
+
+		if _, err := conn.Write([]byte("GET /stream.wav HTTP/1.0\r\nHost: localhost\r\n\r\n")); err != nil {
+			t.Fatalf("write GET: %v", err)
+		}
+		br := bufio.NewReader(conn)
+		status, _, err := readHTTPRespHeader(br)
+		if err != nil || !strings.HasPrefix(status, "HTTP/1.0 200 OK") {
+			t.Fatalf("unexpected GET status=%q err=%v", status, err)
+		}
+
+		// Push > CacheSize without reading from conn; Write must never stall.
+		filler := bytes.Repeat([]byte("X"), CacheSize)
+		tail := bytes.Repeat([]byte("Y"), 64*1024)
+		writeDone := make(chan error, 1)
+		go func() {
+			if _, err := hs.Write(filler); err != nil {
+				writeDone <- err
+				return
+			}
+			_, err := hs.Write(tail)
+			writeDone <- err
+		}()
+		select {
+		case err := <-writeDone:
+			if err != nil {
+				t.Fatalf("Write failed during slow reader overrun: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatal("Write stalled on slow HTTP reader")
+		}
+
+		sentinel := []byte("OVER_LIVE_END")
+		if _, err := hs.Write(sentinel); err != nil {
+			t.Fatalf("Write sentinel: %v", err)
+		}
+
+		// O(N) sliding tail scan for sentinel.
+		var window []byte
+		tmp := make([]byte, 32*1024)
+		totalRead := 0
+		for {
+			n, err := br.Read(tmp)
+			if n > 0 {
+				totalRead += n
+				window = append(window, tmp[:n]...)
+				if bytes.Contains(window, sentinel) {
+					break
+				}
+				if len(window) > len(sentinel)-1 {
+					window = append(window[:0], window[len(window)-(len(sentinel)-1):]...)
+				}
+			}
+			if err != nil {
+				t.Fatalf("failed reading live sentinel (got %d bytes): %v", totalRead, err)
+			}
+		}
+	})
+}
