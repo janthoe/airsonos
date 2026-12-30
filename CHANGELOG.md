@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.1.5](https://github.com/janthoe/airsonos/compare/v0.1.4...v0.1.5) (2026-12-30)
+
+
+### Bug Fixes
+
+* prevent random playback stops and choppy audio in AirPlay 2 streaming ([838f1f0](https://github.com/janthoe/airsonos/commit/838f1f0b26a375f2faa4023882a339a48349a3a7))
+
 ## [0.1.4](https://github.com/janthoe/airsonos/compare/v0.1.3...v0.1.4) (2026-12-27)
 
 
